@@ -50,7 +50,8 @@ def test_row_to_reading():
     r = c.row_to_reading("42", {"createTime": 1748000000, "temperature": 3150,
                                "humidity": 5520, "vpdNums": 205, "portSpead": 0x21}, 2)
     assert r == {"dev_id": "42", "ts": "2025-05-23T11:33:20+00:00", "temp_c": 31.5,
-                 "rh": 55.2, "vpd_kpa": 2.05, "port_speeds": [1, 2], "sensors": None}
+                 "rh": 55.2, "vpd_kpa": 2.05, "room_temp_c": None, "room_rh": None,
+                 "port_speeds": [1, 2], "sensors": None}
     assert c.row_to_reading("42", {}, 2) is None
 
 
@@ -141,3 +142,12 @@ def test_online_tent_carries_ports():
         "ports": [{"port": 1, "portName": "Heater", "speak": 7}], "sensors": [{"sensorType": 1}]}}, "now")
     assert t["ports"] == [{"port": 1, "portName": "Heater", "speak": 7}]
     assert "sensors" not in t["device_info"] and t["ports_at"] == "now"
+
+
+def test_room_from_builtin_sensor_only_when_probe_present():
+    row = {"createTime": 1766805720, "sensors": CLOUDCOM_SENSORS}
+    r = c.row_to_reading("1", row, 4)
+    assert (r["room_temp_c"], r["room_rh"]) == (23.6, 17.6)
+    builtin = [s for s in CLOUDCOM_SENSORS if s["accessPort"] == 0]
+    assert c.room({"sensors": builtin}) == (None, None)
+    assert c.latest_from([r])["latest_room_temp_c"] == 23.6

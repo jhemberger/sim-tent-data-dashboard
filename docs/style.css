@@ -35,7 +35,20 @@ h1, h2, .tile .name { font-family: "News Cycle", "Arial Narrow Bold", sans-serif
 h1 { font-size: 28px; font-weight: 700; line-height: 1.1; margin: 0; }
 h2 { font-size: 20px; font-weight: 700; margin: 0; }
 
-.brand { background: var(--brand); color: var(--brand-ink); display: flex; align-items: center; gap: 14px; padding: 10px 24px; }
+.brand { background: var(--brand); color: var(--brand-ink); display: flex; flex-wrap: wrap; align-items: center; gap: 14px; padding: 10px 24px; }
+.brand > div:nth-child(2) { flex: 1 1 320px; }
+.room { display: grid; grid-template-columns: auto auto; grid-template-areas: "label spark" "temp spark" "detail range";
+        column-gap: 14px; align-items: center; background: rgba(255, 248, 240, 0.55); border-radius: 8px; padding: 6px 12px; }
+.room-label { grid-area: label; font-size: 11px; text-transform: uppercase; letter-spacing: 0.06em; }
+.room-temp { grid-area: temp; font-size: 26px; font-weight: 700; line-height: 1.1; font-variant-numeric: tabular-nums; }
+.room-detail { grid-area: detail; font-size: 11px; }
+#room-range { grid-area: range; text-align: right; }
+#room-spark { grid-area: spark; width: 200px; height: 36px; }
+#room-spark path { fill: none; stroke: var(--brand-ink); stroke-width: 1.5; }
+.status-line { display: flex; flex-wrap: wrap; gap: 6px 16px; align-items: center; }
+.auth { display: flex; gap: 8px; align-items: center; }
+.signin { display: flex; gap: 8px; align-items: center; }
+.signin input { font: inherit; padding: 3px 8px; border: 1px solid var(--border); border-radius: 6px; background: var(--surface-1); color: var(--text-primary); width: 190px; }
 .brand-home { display: block; line-height: 0; }
 .brand img { height: 64px; width: auto; }
 .tagline { margin: 2px 0 0; font-size: 12px; letter-spacing: 0.04em; text-transform: uppercase; }
@@ -64,7 +77,7 @@ section { margin-top: 20px; }
 
 .tiles { display: grid; grid-template-columns: repeat(auto-fill, minmax(220px, 1fr)); gap: 10px; }
 .tile {
-  text-align: left; font: inherit; color: inherit; background: var(--surface-1);
+  display: block; text-align: left; font: inherit; color: inherit; background: var(--surface-1);
   border: 1px solid var(--border); border-radius: 8px; padding: 10px 12px; cursor: pointer; position: relative;
 }
 .tile:hover { border-color: var(--text-secondary); }
@@ -100,10 +113,18 @@ th:first-child, td:first-child, th:nth-child(2), td:nth-child(2) { text-align: l
 thead th { position: sticky; top: 0; background: var(--surface-1); }
 
 .ports { list-style: none; margin: 8px 0 0; padding: 8px 0 0; border-top: 1px solid var(--grid); display: grid; gap: 3px; font-size: 11px; }
-.ports li { display: grid; grid-template-columns: 8px minmax(0, 1fr) auto auto; gap: 6px; align-items: center; }
+.ports li { display: grid; grid-template-columns: 8px 14px minmax(0, 1fr) auto auto; gap: 6px; align-items: center; }
+.ports .bi { font-size: 12px; color: var(--text-secondary); line-height: 1; }
+.ports li.on .bi { color: var(--text-primary); }
+.treat { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; margin-top: 8px; font-size: 12px; border-radius: 6px; transition: background 0.3s; }
+.treat.saved { background: color-mix(in srgb, var(--good) 18%, transparent); }
+.treat .tlabel { color: var(--text-secondary); font-size: 11px; text-transform: uppercase; letter-spacing: 0.04em; }
+.treat .tvalue { font-weight: 600; }
+.treat select { font: inherit; font-size: 12px; padding: 2px 4px; border: 1px solid var(--border); border-radius: 5px; background: var(--surface-1); color: var(--text-primary); }
 .ports .pdot { width: 7px; height: 7px; border-radius: 50%; border: 1.5px solid var(--text-secondary); }
 .ports li.on .pdot { background: var(--good); border-color: var(--good); }
 .ports li.nc { color: var(--text-secondary); }
 .ports .pname { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .ports .pstate { color: var(--text-secondary); font-variant-numeric: tabular-nums; }
 .ports .pmode em { font-style: normal; font-size: 10px; color: var(--text-secondary); border: 1px solid var(--border); border-radius: 4px; padding: 0 4px; }
+.room[hidden] { display: none; }

@@ -55,6 +55,26 @@ documented by community projects, and could break if AC Infinity changes them.
 - **Analysis exports.** The dashboard's *Download CSV* gives every logged minute (not chart
   averages) for the selected tents, or the selected run's tents, over the time shown.
 
+## Chamber treatments and sign-in
+
+Each chamber card has a **treatment** setting: temperature (15–45 °C in 5° steps) and
+duration (1–6 days). Anyone can see them. Only signed-in lab members can change them.
+
+1. Run `supabase/fixes/003_room_and_treatments.sql` (once).
+2. In Supabase *Authentication > Sign In / Providers*, keep **Email** on and turn **off**
+   *Allow new users to sign up*.
+3. Under *Authentication > URL Configuration*, set the *Site URL* to the dashboard's address
+   (e.g. `https://jhemberger.github.io/sim-tent-data-dashboard/`) and add it to *Redirect URLs*.
+4. Add each lab member under *Authentication > Users > Invite user*, and list them as editors
+   in the SQL editor: `insert into public.editors (email) values ('name@umn.edu');`
+5. On the dashboard, enter your email and click the link in the email to sign in. The
+   dropdowns then appear and save as soon as they change.
+
+## Room temperature
+
+The probe on each controller measures its tent. The controller's built-in sensor measures
+the room, and the header shows the average across controllers with a 24-hour sparkline.
+
 ## Recording a heat wave run
 
 In the Supabase table editor:

@@ -3,10 +3,11 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <title>iBUG Lab · Heat wave chambers</title>
+  <title>Climate Simulation Chamber Data Dashboard · iBUG Lab</title>
   <link rel="icon" type="image/png" href="assets/favicon.png">
   <link rel="preconnect" href="https://fonts.googleapis.com">
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link href="https://cdn.jsdelivr.net/npm/bootstrap-icons@1.11.3/font/bootstrap-icons.min.css" rel="stylesheet">
   <link href="https://fonts.googleapis.com/css2?family=News+Cycle:wght@400;700&family=Reddit+Mono:wght@400;500;600;700&display=swap" rel="stylesheet">
   <link rel="stylesheet" href="style.css">
   <script src="config.js"></script>
@@ -20,13 +21,20 @@
       <img src="assets/ibug-hex.png" alt="iBUG Lab logo" width="57" height="64">
     </a>
     <div>
-      <h1>Heat wave chambers</h1>
+      <h1>Climate Simulation Chamber Data Dashboard</h1>
       <p class="tagline">iBUG Lab · Insect biodiversity under global change</p>
     </div>
+    <section id="room" class="room" aria-label="Room conditions" hidden>
+      <div class="room-label"><i class="bi bi-thermometer-half" aria-hidden="true"></i> Room</div>
+      <div class="room-temp" id="room-temp">–</div>
+      <div class="room-detail" id="room-detail"></div>
+      <svg id="room-spark" viewBox="0 0 200 36" preserveAspectRatio="none" aria-hidden="true"></svg>
+      <div class="room-detail" id="room-range"></div>
+    </section>
   </header>
   <main class="page">
   <header class="top">
-    <p class="sub" id="updated">Loading…</p>
+    <div class="status-line"><p class="sub" id="updated">Loading…</p><div id="auth" class="auth"></div></div>
     <div class="controls" role="toolbar" aria-label="Filters">
       <label>Run
         <select id="run-select"><option value="">No run selected</option></select>
