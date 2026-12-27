@@ -75,19 +75,56 @@ def iso(ts_seconds: int) -> str:
     return datetime.fromtimestamp(int(ts_seconds), tz=timezone.utc).isoformat()
 
 
+# CLOUDCOM controllers report readings in a `sensors` list instead of the
+# top-level fields, which they leave at 0. sensorType 1 = temperature (°C x100),
+# 2 = humidity (% x100), 3 = VPD (kPa x100). accessPort 0 is the sensor built
+# into the controller; any other port is a plugged-in probe, which sits in the
+# tent, so a probe wins when both are present.
+SENSOR_TEMP, SENSOR_RH, SENSOR_VPD = 1, 2, 3
+MAX_PORTS = 16
+
+
+def sensor_value(sensors: Any, sensor_type: int) -> float | None:
+    if not isinstance(sensors, list):
+        return None
+    matches = [s for s in sensors if isinstance(s, dict) and s.get("sensorType") == sensor_type
+               and s.get("sensorData") is not None]
+    if not matches:
+        return None
+    # Probe (accessPort != 0) first, then the controller's built-in sensor.
+    best = min(matches, key=lambda s: (s.get("accessPort") in (0, None), s.get("accessPort") or 0))
+    return scaled(best.get("sensorData"))
+
+
+def climate(record: dict) -> tuple[float | None, float | None, float | None]:
+    """Temperature, humidity and VPD from a log row or a deviceInfo block."""
+    sensors = record.get("sensors") or record.get("sensorData")
+    temp = sensor_value(sensors, SENSOR_TEMP)
+    rh = sensor_value(sensors, SENSOR_RH)
+    vpd = sensor_value(sensors, SENSOR_VPD)
+    if temp is None and rh is None:
+        temp = scaled(record.get("temperature"))
+        rh = scaled(record.get("humidity"))
+        vpd = scaled(record.get("vpdNums", record.get("vpdnums")))
+        if temp == 0 and rh == 0:  # an empty reading, not a frozen tent
+            temp = rh = vpd = None
+    return temp, rh, vpd
+
+
 def row_to_reading(dev_id: str, row: dict, port_count: int) -> dict | None:
     created = row.get("createTime")
     if created is None:
         return None
-    vpd = row.get("vpdNums", row.get("vpdnums"))
-    sensors = row.get("sensorData") or row.get("sensors")
+    temp, rh, vpd = climate(row)
+    sensors = row.get("sensors") or row.get("sensorData")
+    speeds = decode_port_speeds(row.get("portSpead"), port_count)
     return {
         "dev_id": dev_id,
         "ts": iso(created),
-        "temp_c": scaled(row.get("temperature")),
-        "rh": scaled(row.get("humidity")),
-        "vpd_kpa": scaled(vpd),
-        "port_speeds": decode_port_speeds(row.get("portSpead"), port_count),
+        "temp_c": temp,
+        "rh": rh,
+        "vpd_kpa": vpd,
+        "port_speeds": speeds if speeds and any(speeds) else None,
         "sensors": sensors if sensors else None,
     }
 
@@ -105,22 +142,17 @@ def device_to_tent(dev: dict, now_iso: str) -> dict:
         "updated_at": now_iso,
     }
     if online:
-        tent.update(
-            last_seen_at=now_iso,
-            latest_ts=now_iso,
-            latest_temp_c=scaled(info.get("temperature")),
-            latest_rh=scaled(info.get("humidity")),
-            latest_vpd_kpa=scaled(info.get("vpdnums", info.get("vpdNums"))),
-        )
+        tent["last_seen_at"] = now_iso
+        temp, rh, vpd = climate(info)
+        if temp is not None or rh is not None:
+            tent.update(latest_ts=now_iso, latest_temp_c=temp, latest_rh=rh, latest_vpd_kpa=vpd)
     return tent
 
 
 def port_count_of(dev: dict) -> int:
-    count = dev.get("devPortCount")
-    if count:
-        return int(count)
     ports = (dev.get("deviceInfo") or {}).get("ports") or []
-    return len(ports)
+    count = len(ports) or int(dev.get("devPortCount") or 0)
+    return min(count, MAX_PORTS)
 
 
 # ---------------------------------------------------------------------------
@@ -238,6 +270,24 @@ def dedupe(readings: list[dict]) -> list[dict]:
     return list(seen.values())
 
 
+def upsert_grouped(db: "Supabase", table: str, rows: list[dict], on_conflict: str) -> None:
+    """A PostgREST batch must share one set of keys. Tents without a fresh
+    reading leave out the latest_* fields so their last reading is kept."""
+    groups: dict[tuple, list[dict]] = {}
+    for r in rows:
+        groups.setdefault(tuple(sorted(r)), []).append(r)
+    for batch in groups.values():
+        db.upsert(table, batch, on_conflict)
+
+
+def latest_from(readings: list[dict]) -> dict | None:
+    for r in sorted(readings, key=lambda r: r["ts"], reverse=True):
+        if r["temp_c"] is not None or r["rh"] is not None:
+            return {"dev_id": r["dev_id"], "latest_ts": r["ts"], "latest_temp_c": r["temp_c"],
+                    "latest_rh": r["rh"], "latest_vpd_kpa": r["vpd_kpa"]}
+    return None
+
+
 def run(env: dict[str, str]) -> int:
     dry = env.get("DRY_RUN") == "1"
     backfill_s = int(float(env.get("BACKFILL_HOURS", "48")) * 3600)
@@ -252,12 +302,7 @@ def run(env: dict[str, str]) -> int:
 
     tents = [device_to_tent(d, now_iso) for d in devices]
     if db:
-        # A PostgREST batch must share one set of keys, and offline tents
-        # leave out the latest_* fields so their last reading is kept.
-        for group in (True, False):
-            batch = [t for t in tents if t["online"] is group]
-            if batch:
-                db.upsert("tents", batch, "dev_id")
+        upsert_grouped(db, "tents", tents, "dev_id")
 
     failures = 0
     total = 0
@@ -273,6 +318,9 @@ def run(env: dict[str, str]) -> int:
             readings = dedupe(readings)
             if db and readings:
                 db.upsert("readings", readings, "dev_id,ts")
+                latest = latest_from(readings)
+                if latest:
+                    db.upsert("tents", [latest], "dev_id")
             elif dry and readings:
                 log.info("sample: %s", readings[-1])
             total += len(readings)

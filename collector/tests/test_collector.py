@@ -87,3 +87,36 @@ def test_auth_headers_new_and_legacy_keys():
 def test_supabase_url_with_or_without_rest_suffix():
     for url in ("https://x.supabase.co", "https://x.supabase.co/", "https://x.supabase.co/rest/v1/"):
         assert c.Supabase(url, "sb_secret_k").base == "https://x.supabase.co/rest/v1"
+
+
+CLOUDCOM_SENSORS = [
+    {"accessPort": 0, "sensorData": 2360, "sensorType": 1, "sensorUnit": 0},
+    {"accessPort": 0, "sensorData": 1760, "sensorType": 2, "sensorUnit": 0},
+    {"accessPort": 0, "sensorData": 240, "sensorType": 3, "sensorUnit": 0},
+    {"accessPort": 6, "sensorData": 2400, "sensorType": 1, "sensorUnit": 0},
+    {"accessPort": 6, "sensorData": 1690, "sensorType": 2, "sensorUnit": 0},
+    {"accessPort": 6, "sensorData": 246, "sensorType": 3, "sensorUnit": 0},
+]
+
+
+def test_cloudcom_row_reads_probe_from_sensor_list():
+    row = {"createTime": 1766805720, "temperature": 0, "humidity": 0, "vpdNums": 0,
+           "portSpead": 0, "sensors": CLOUDCOM_SENSORS}
+    r = c.row_to_reading("1", row, 128)
+    assert (r["temp_c"], r["rh"], r["vpd_kpa"]) == (24.0, 16.9, 2.46)
+    assert r["port_speeds"] is None
+    assert r["sensors"] == CLOUDCOM_SENSORS
+
+
+def test_builtin_sensor_used_without_probe_and_zero_rows_are_missing():
+    builtin = [s for s in CLOUDCOM_SENSORS if s["accessPort"] == 0]
+    assert c.climate({"sensors": builtin}) == (23.6, 17.6, 2.4)
+    assert c.climate({"temperature": 0, "humidity": 0, "vpdNums": 0}) == (None, None, None)
+
+
+def test_port_count_capped_and_latest_from_readings():
+    assert c.port_count_of({"devPortCount": 128}) == 16
+    assert c.port_count_of({"devPortCount": 128, "deviceInfo": {"ports": [{}] * 4}}) == 4
+    rows = [{"dev_id": "1", "ts": "2026-12-27T03:20:00+00:00", "temp_c": 24.0, "rh": 17.0, "vpd_kpa": 2.4},
+            {"dev_id": "1", "ts": "2026-12-27T03:21:00+00:00", "temp_c": None, "rh": None, "vpd_kpa": None}]
+    assert c.latest_from(rows)["latest_ts"] == "2026-12-27T03:20:00+00:00"
