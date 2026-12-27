@@ -41,11 +41,9 @@ documented by community projects, and could break if AC Infinity changes them.
 
 ## Keeping the record safe
 
-- **Every 5 minutes.** GitHub's own schedule hasn't fired reliably for this repo, so
-  Supabase starts the collector instead: `supabase/fixes/005_collector_backup_trigger.sql`
-  (pg_cron calls GitHub's API every 5 minutes; the steps are at the top of the file). It
-  needs a fine-grained GitHub token limited to this repo with *Actions: Read and write*.
-  The GitHub schedule stays as a fallback. The dashboard reloads data every minute.
+- **Every minute, inside Supabase.** GitHub's schedule hasn't fired reliably for this repo,
+  so the collector also runs as a Supabase Edge Function that Supabase calls every minute.
+  See "Collecting every minute" below. The GitHub workflow still works for manual runs.
 - **Alerts.** A collector run fails when a controller is offline, when a tent has had no new
   reading for 90 minutes, or when collection errors. GitHub emails you about failed runs if
   *Settings > Notifications > Actions* (your account settings) is set to notify on failed
@@ -75,6 +73,30 @@ lab members can create runs or change treatments.
 5. On the dashboard, enter your email and click the link in the email to sign in. *New run*
    and *Edit run* then appear next to the run menu, and the chamber cards show dropdowns that
    save as soon as they change.
+
+## Collecting every minute
+
+All in the Supabase dashboard, about 10 minutes:
+
+1. **Deploy the function.** *Edge Functions › Deploy a new function › Via Editor*. Name it
+   `collect`, replace the sample code with all of
+   [`supabase/functions/collect/index.ts`](supabase/functions/collect/index.ts), and deploy.
+2. **Let the scheduler call it.** In the function's *Details*, turn **off** *Verify JWT*
+   (*Enforce JWT verification*). The function checks its own secret instead (step 4).
+3. **Add the AC Infinity login.** *Edge Functions › Secrets*: add `ACI_EMAIL` and
+   `ACI_PASSWORD`, the same values as the GitHub secrets.
+4. **Start the schedule.** In the SQL editor, run
+   [`supabase/fixes/006_collect_in_supabase.sql`](supabase/fixes/006_collect_in_supabase.sql).
+   It prints a `cron_secret`; add it under *Edge Functions › Secrets* as `CRON_SECRET`.
+
+Within a minute the dashboard's status line says "collected just now". Each run is logged in
+`collector_runs`, and problems (a controller offline, no new reading for 30 minutes) show
+there and on the dashboard. The function keeps its AC Infinity session and logs in again only
+when the session ends. AC Infinity allows one live login per account, so if the same account
+is used on a phone, the app and the collector will keep signing each other out. Use a
+separate AC Infinity account that the controllers are shared with.
+
+To pause it: `select cron.unschedule('collect');` in the SQL editor.
 
 ## Room temperature
 
