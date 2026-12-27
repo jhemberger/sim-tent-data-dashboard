@@ -16,14 +16,22 @@
   --series-5: #ee7fac; --series-6: #008a17; --series-7: #6a4ce2; --series-8: #ec4647;
   --good: #0aac23; --warning: #fbb315; --critical: #dc3c3d;
 }
+/* Dark: follows the system unless the toggle picks light or dark (html[data-theme]). */
 @media (prefers-color-scheme: dark) {
-  :root:where(:not([data-theme="light"])) .viz-root {
+  :root:not([data-theme="light"]) .viz-root {
     color-scheme: dark;
     --surface-0: #222222; --surface-1: #2b2e31; --border: #3d4146; --grid: #34383c;
     --text-primary: #dee2e6; --text-secondary: #a3a8ad; --accent: #f3a4a2; --accent-ink: #252422; --target: #a3a8ad;
     --series-1: #338ced; --series-2: #e76624; --series-3: #00a888; --series-4: #d28e05;
     --series-5: #e24d8b; --series-6: #0aac23; --series-7: #9887ef; --series-8: #eb6263;
   }
+}
+:root[data-theme="dark"] .viz-root {
+    color-scheme: dark;
+    --surface-0: #222222; --surface-1: #2b2e31; --border: #3d4146; --grid: #34383c;
+    --text-primary: #dee2e6; --text-secondary: #a3a8ad; --accent: #f3a4a2; --accent-ink: #252422; --target: #a3a8ad;
+    --series-1: #338ced; --series-2: #e76624; --series-3: #00a888; --series-4: #d28e05;
+    --series-5: #e24d8b; --series-6: #0aac23; --series-7: #9887ef; --series-8: #eb6263;
 }
 
 * { box-sizing: border-box; }

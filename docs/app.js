@@ -513,6 +513,20 @@
     });
   }
 
+  // Light, dark, or follow the system ("auto"). Charts read colors when built, so rebuild them.
+  function setTheme(theme) {
+    if (theme === "light" || theme === "dark") { document.documentElement.dataset.theme = theme; localStorage.setItem("theme", theme); }
+    else { delete document.documentElement.dataset.theme; localStorage.removeItem("theme"); }
+    setSeg("theme", "theme", theme === "light" || theme === "dark" ? theme : "auto");
+    restyle();
+  }
+  function restyle() {
+    for (const k of Object.keys(charts)) charts[k].destroy();
+    initCharts();
+    renderTiles();
+    loadCharts(); // series colors come from the theme
+  }
+
   function initCharts() {
     Chart.defaults.font.family = '"Reddit Mono", ui-monospace, SFMono-Regular, Menlo, monospace';
     Chart.defaults.font.size = 11;
@@ -835,6 +849,7 @@
       const b = e.target.closest("button"); if (!b) return;
       state.unit = b.dataset.unit; localStorage.setItem("unit", state.unit);
       setSeg("units", "unit", state.unit);
+  setSeg("theme", "theme", document.documentElement.dataset.theme || "auto");
       renderTiles(); drawCharts();
     });
     $("run-select").addEventListener("change", (e) => selectRun(e.target.value));
@@ -849,7 +864,13 @@
       if (state.showTable) renderTable();
     });
     $("csv").addEventListener("click", downloadCsv);
-    window.matchMedia("(prefers-color-scheme: dark)").addEventListener("change", () => location.reload());
+    $("theme").addEventListener("click", (e) => {
+      const b = e.target.closest("button"); if (!b) return;
+      setTheme(b.dataset.theme);
+    });
+    window.matchMedia("(prefers-color-scheme: dark)").addEventListener("change", () => {
+      if (!document.documentElement.dataset.theme) restyle();
+    });
   }
 
   async function refresh() {
@@ -861,7 +882,7 @@
         runs.map((r) => `<option value="${r.id}">${escapeHtml(r.name)}</option>`).join("");
       sel.value = keep;
       renderTiles();
-      $("updated").textContent = `${tents.length} tents · updated ${new Date().toLocaleTimeString([], { hour: "numeric", minute: "2-digit" })}`;
+      $("updated").textContent = `${tents.length} chambers · updated ${new Date().toLocaleTimeString([], { hour: "numeric", minute: "2-digit" })}`;
       const now = Date.now();
       const sparks = {};
       await Promise.all(tents.map(async (t) => { sparks[t.dev_id] = await api.series(t.dev_id, now - 24 * HOUR, now, 1800); }));
@@ -876,6 +897,7 @@
   $("demo-banner").hidden = !DEMO;
   renderAuth();
   setSeg("units", "unit", state.unit);
+  setSeg("theme", "theme", document.documentElement.dataset.theme || "auto");
   wire();
   initCharts();
   refresh().then(() => {

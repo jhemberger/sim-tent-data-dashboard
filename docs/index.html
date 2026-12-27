@@ -2,6 +2,7 @@
 <html lang="en">
 <head>
   <meta charset="utf-8">
+  <script>(function () { var t = localStorage.getItem("theme"); if (t === "light" || t === "dark") document.documentElement.dataset.theme = t; })();</script>
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>Climate Simulation Chamber Data Dashboard · iBUG Lab</title>
   <link rel="icon" type="image/png" href="assets/favicon.png">
@@ -52,6 +53,11 @@
       <div class="seg" id="units" role="group" aria-label="Temperature unit">
         <button data-unit="C" class="on">°C</button>
         <button data-unit="F">°F</button>
+      </div>
+      <div class="seg" id="theme" role="group" aria-label="Color theme">
+        <button data-theme="auto" title="Match system" aria-label="Match system"><i class="bi bi-circle-half"></i></button>
+        <button data-theme="light" title="Light" aria-label="Light"><i class="bi bi-sun"></i></button>
+        <button data-theme="dark" title="Dark" aria-label="Dark"><i class="bi bi-moon-stars"></i></button>
       </div>
     </div>
   </header>
