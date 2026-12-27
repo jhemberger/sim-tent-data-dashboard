@@ -1,3 +1,61 @@
 # Sim tent data dashboard
 
-Monitoring dashboard and data log for AC Infinity grow tents running heat wave simulations.
+Monitoring dashboard and data log for AC Infinity CLOUDCOM 6 controllers in grow tents
+running heat wave simulations.
+
+```
+AC Infinity cloud ──(every 15 min, GitHub Actions)──▶ Supabase Postgres ◀──(read-only)── Dashboard on GitHub Pages
+   collector/collector.py                              supabase/schema.sql                  docs/
+```
+
+- **Collector** (`collector/`): a scheduled GitHub Action logs in to the AC Infinity cloud,
+  lists every controller and copies each one's logged history (about one reading a minute:
+  temperature, humidity, VPD, port speeds) into Supabase. It resumes from the last stored
+  reading, so a late or skipped run loses nothing.
+- **Database** (`supabase/schema.sql`): tents, readings, heat wave runs with a target
+  temperature profile, and which tents are treatment or control in each run.
+- **Dashboard** (`docs/`): a static page on GitHub Pages. Live tiles for every tent,
+  and temperature, humidity and VPD charts that compare tents, treatment and control means,
+  and the run's target profile. With no Supabase settings it shows simulated demo data.
+
+AC Infinity has no official API. The collector uses the endpoints of the AC Infinity app, as
+documented by community projects, and could break if AC Infinity changes them.
+
+## Setup
+
+1. **AC Infinity account for the collector.** Only one login per account is live at a time,
+   so the collector would sign the phone app out. Create a second AC Infinity account and
+   share the controllers with it from the app, or accept that the app gets signed out.
+2. **Supabase.** Create a project at supabase.com, open *SQL Editor*, paste
+   `supabase/schema.sql` and run it.
+3. **GitHub secrets** (*Settings > Secrets and variables > Actions*):
+   - `ACI_EMAIL`, `ACI_PASSWORD`: the collector's AC Infinity login
+   - `SUPABASE_URL`: *Project Settings > API > Project URL*
+   - `SUPABASE_SERVICE_KEY`: *Project Settings > API > service_role key* (secret, never in code)
+4. **Collector.** Run *Actions > Collect tent readings > Run workflow* once. It backfills
+   48 hours by default. After that it runs every 15 minutes.
+5. **Dashboard.** Put the project URL and the **anon** key in `docs/config.js` (the anon key
+   can only read). Under *Settings > Pages*, set *Source* to *GitHub Actions*. Each push to
+   `main` that changes `docs/` deploys the page.
+
+## Recording a heat wave run
+
+In the Supabase table editor:
+
+1. Add a row to `runs` with a name, `starts_at`, optional `ends_at`, and a `profile`, which is
+   the target temperature in °C by hours from the start, interpolated linearly:
+   `[{"hour":0,"temp_c":26},{"hour":24,"temp_c":34},{"hour":72,"temp_c":38},{"hour":96,"temp_c":26}]`
+2. Add one row per tent to `run_tents` with the run id, the tent's `dev_id` and `role`
+   (`treatment` or `control`).
+
+Give tents friendly names and an order with `label` and `sort_order` in `tents`.
+
+## Notes
+
+- Readings are public to anyone with the dashboard link, because the page reads with the
+  anon key. To restrict this, turn on Supabase Auth and change the read policies.
+- Storage: 13 tents at one reading a minute is about 6.8 million rows a year, around 1 GB
+  with indexes, which is past Supabase's free 500 MB tier after about five months.
+- Local run: `pip install -r collector/requirements.txt`, then
+  `DRY_RUN=1 ACI_EMAIL=... ACI_PASSWORD=... python collector/collector.py` prints what it
+  would store. Tests: `pytest collector/tests`.

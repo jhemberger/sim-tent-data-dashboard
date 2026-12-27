@@ -1,0 +1,117 @@
+-- Schema for the sim tent data dashboard.
+-- Run once in the Supabase SQL editor (Project > SQL Editor > New query).
+-- Safe to re-run: every statement is idempotent.
+
+-- ---------------------------------------------------------------------------
+-- Tents: one row per AC Infinity controller. The collector keeps the device
+-- fields and the latest reading up to date; label/position/notes are yours.
+-- ---------------------------------------------------------------------------
+create table if not exists public.tents (
+  dev_id         text primary key,          -- AC Infinity numeric devId
+  dev_code       text,
+  dev_name       text,                      -- name set in the AC Infinity app
+  label          text,                      -- optional display label, e.g. "Tent 03"
+  sort_order     integer,                   -- optional display order
+  notes          text,
+  dev_type       integer,
+  firmware       text,
+  online         boolean,
+  last_seen_at   timestamptz,
+  latest_ts      timestamptz,
+  latest_temp_c  real,
+  latest_rh      real,
+  latest_vpd_kpa real,
+  updated_at     timestamptz not null default now()
+);
+
+-- ---------------------------------------------------------------------------
+-- Readings: the controller's logged history (about one row per minute).
+-- ---------------------------------------------------------------------------
+create table if not exists public.readings (
+  dev_id      text        not null references public.tents (dev_id) on delete cascade,
+  ts          timestamptz not null,
+  temp_c      real,
+  rh          real,
+  vpd_kpa     real,
+  port_speeds smallint[],                   -- speed 0-10 per port, port 1 first
+  sensors     jsonb,                        -- extra sensor payload, if any
+  primary key (dev_id, ts)
+);
+create index if not exists readings_ts_idx on public.readings (ts);
+
+-- ---------------------------------------------------------------------------
+-- Heat wave runs: an experiment, with a target temperature profile.
+-- profile is a JSON array of {"hour": <hours from start>, "temp_c": <target>},
+-- interpolated linearly, e.g. [{"hour":0,"temp_c":25},{"hour":72,"temp_c":38}].
+-- ---------------------------------------------------------------------------
+create table if not exists public.runs (
+  id         bigint generated always as identity primary key,
+  name       text        not null,
+  starts_at  timestamptz not null,
+  ends_at    timestamptz,
+  profile    jsonb       not null default '[]'::jsonb,
+  notes      text,
+  created_at timestamptz not null default now()
+);
+
+create table if not exists public.run_tents (
+  run_id bigint not null references public.runs (id) on delete cascade,
+  dev_id text   not null references public.tents (dev_id) on delete cascade,
+  role   text   not null default 'treatment' check (role in ('treatment', 'control')),
+  primary key (run_id, dev_id)
+);
+
+-- ---------------------------------------------------------------------------
+-- Downsampled readings for charts. Averages readings into fixed buckets so a
+-- week across 13 tents stays a small response.
+-- ---------------------------------------------------------------------------
+create or replace function public.readings_bucketed(
+  p_dev_ids        text[],
+  p_from           timestamptz,
+  p_to             timestamptz,
+  p_bucket_seconds integer default 300
+)
+returns table (dev_id text, ts timestamptz, temp_c real, rh real, vpd_kpa real, n integer)
+language sql
+stable
+security invoker
+as $$
+  select r.dev_id,
+         to_timestamp(floor(extract(epoch from r.ts) / greatest(p_bucket_seconds, 60))
+                      * greatest(p_bucket_seconds, 60)) as ts,
+         avg(r.temp_c)::real,
+         avg(r.rh)::real,
+         avg(r.vpd_kpa)::real,
+         count(*)::integer
+  from public.readings r
+  where r.dev_id = any (p_dev_ids)
+    and r.ts >= p_from
+    and r.ts <  p_to
+  group by 1, 2
+  order by 1, 2;
+$$;
+
+-- ---------------------------------------------------------------------------
+-- Row level security: anyone with the public (anon) key may read; only the
+-- service role key used by the collector may write. The dashboard on GitHub
+-- Pages uses the anon key, which is safe to publish under these policies.
+-- Edit runs and tent labels in the Supabase table editor (it uses your login).
+-- ---------------------------------------------------------------------------
+alter table public.tents     enable row level security;
+alter table public.readings  enable row level security;
+alter table public.runs      enable row level security;
+alter table public.run_tents enable row level security;
+
+drop policy if exists "public read" on public.tents;
+drop policy if exists "public read" on public.readings;
+drop policy if exists "public read" on public.runs;
+drop policy if exists "public read" on public.run_tents;
+create policy "public read" on public.tents     for select to anon, authenticated using (true);
+create policy "public read" on public.readings  for select to anon, authenticated using (true);
+create policy "public read" on public.runs      for select to anon, authenticated using (true);
+create policy "public read" on public.run_tents for select to anon, authenticated using (true);
+
+grant usage on schema public to anon, authenticated;
+grant select on public.tents, public.readings, public.runs, public.run_tents to anon, authenticated;
+grant execute on function public.readings_bucketed(text[], timestamptz, timestamptz, integer)
+  to anon, authenticated;
