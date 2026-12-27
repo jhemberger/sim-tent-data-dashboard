@@ -30,12 +30,13 @@ documented by community projects, and could break if AC Infinity changes them.
    `supabase/schema.sql` and run it.
 3. **GitHub secrets** (*Settings > Secrets and variables > Actions*):
    - `ACI_EMAIL`, `ACI_PASSWORD`: the collector's AC Infinity login
-   - `SUPABASE_URL`: *Project Settings > API > Project URL*
-   - `SUPABASE_SERVICE_KEY`: *Project Settings > API > service_role key* (secret, never in code)
+   - `SUPABASE_URL`: the Project URL, e.g. `https://abcd.supabase.co` (*Project Settings > Data API*)
+   - `SUPABASE_SERVICE_KEY`: the **secret** key, `sb_secret_...` (*Project Settings > API Keys*).
+     Never put it in code. A legacy `service_role` key also works.
 4. **Collector.** Run *Actions > Collect tent readings > Run workflow* once. It backfills
    48 hours by default. After that it runs every 15 minutes.
-5. **Dashboard.** Put the project URL and the **anon** key in `docs/config.js` (the anon key
-   can only read). Under *Settings > Pages*, set *Source* to *GitHub Actions*. Each push to
+5. **Dashboard.** Put the project URL and the **publishable** key (`sb_publishable_...`, or a
+   legacy `anon` key) in `docs/config.js`. That key can only read. Under *Settings > Pages*, set *Source* to *GitHub Actions*. Each push to
    `main` that changes `docs/` deploys the page.
 
 ## Recording a heat wave run
@@ -53,7 +54,7 @@ Give tents friendly names and an order with `label` and `sort_order` in `tents`.
 ## Notes
 
 - Readings are public to anyone with the dashboard link, because the page reads with the
-  anon key. To restrict this, turn on Supabase Auth and change the read policies.
+  publishable key. To restrict this, turn on Supabase Auth and change the read policies.
 - Storage: 13 tents at one reading a minute is about 6.8 million rows a year, around 1 GB
   with indexes, which is past Supabase's free 500 MB tier after about five months.
 - Local run: `pip install -r collector/requirements.txt`, then

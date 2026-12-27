@@ -77,3 +77,8 @@ def test_password_truncated_and_dedupe():
     assert len(c.AcInfinity("e", "x" * 40).password) == 25
     rows = [{"dev_id": "1", "ts": "a", "v": 1}, {"dev_id": "1", "ts": "a", "v": 2}]
     assert c.dedupe(rows) == [{"dev_id": "1", "ts": "a", "v": 2}]
+
+
+def test_auth_headers_new_and_legacy_keys():
+    assert c.auth_headers("sb_secret_abc") == {"apikey": "sb_secret_abc"}
+    assert c.auth_headers("eyJhbGc.x.y") == {"apikey": "eyJhbGc.x.y", "Authorization": "Bearer eyJhbGc.x.y"}

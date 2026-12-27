@@ -29,7 +29,9 @@
 
   function supabaseApi(url, key) {
     const base = url.replace(/\/$/, "") + "/rest/v1";
-    const headers = { apikey: key, Authorization: `Bearer ${key}` };
+    // New publishable keys (sb_publishable_...) are not JWTs and go only in apikey;
+    // legacy anon JWTs (eyJ...) also go in Authorization.
+    const headers = key.startsWith("eyJ") ? { apikey: key, Authorization: `Bearer ${key}` } : { apikey: key };
     async function get(path) {
       const r = await fetch(base + path, { headers });
       if (!r.ok) throw new Error(`${path.split("?")[0]}: ${r.status} ${await r.text()}`);
