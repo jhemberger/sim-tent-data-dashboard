@@ -8,6 +8,16 @@
   const MAX_POINTS = 900; // per tent per chart; keeps each request under PostgREST's 1000-row cap
   const REFRESH_MS = 5 * 60 * 1000;
   const HOUR = 3600 * 1000;
+  // Experiment design (2026 heat wave pollination, response surface): day temperatures
+  // 10-45 C in 5 C steps for 1-6 days, each with its own night temperature, at 30% RH.
+  // Night temperatures and RH can be overridden per chamber by importing the design CSV.
+  const TEMPS = [10, 15, 20, 25, 30, 35, 40, 45];
+  const DAYS = [1, 2, 3, 4, 5, 6];
+  const NIGHT_FOR = { 10: 5, 15: 10, 20: 15, 25: 22, 30: 25, 35: 27, 40: 30, 45: 33 };
+  const nightFor = (day) => (day == null ? null : NIGHT_FOR[day] ?? null);
+  const DEFAULT_RH = 30;
+  const RT_BLANK = { role: "treatment", day_temp_c: null, night_temp_c: null, days: null, rh_target: null,
+                     trial_id: null, microcolony_id: null };
 
   const state = {
     tents: [],
@@ -81,6 +91,17 @@
     // New publishable keys (sb_publishable_...) are not JWTs and go only in apikey;
     // legacy anon JWTs (eyJ...) also go in Authorization.
     const headers = key.startsWith("eyJ") ? { apikey: key, Authorization: `Bearer ${key}` } : { apikey: key };
+    async function write(path, method, body, prefer = "return=representation") {
+      const token = await auth.token();
+      if (!token) throw new Error("Sign in to make changes.");
+      const r = await fetch(base + path, {
+        method, body: body === undefined ? undefined : JSON.stringify(body),
+        headers: { apikey: key, Authorization: `Bearer ${token}`, "Content-Type": "application/json", Prefer: prefer },
+      });
+      if (r.status === 401 || r.status === 403) throw new Error("Your account isn't allowed to make changes. Ask to be added as an editor.");
+      if (!r.ok) throw new Error(`save failed: ${r.status} ${await r.text()}`);
+      return r.status === 204 ? [] : r.json();
+    }
     async function get(path) {
       const r = await fetch(base + path, { headers });
       if (!r.ok) throw new Error(`${path.split("?")[0]}: ${r.status} ${await r.text()}`);
@@ -88,7 +109,7 @@
     }
     return {
       tents: () => get("/tents?select=*&order=sort_order.asc.nullslast,label.asc.nullslast,dev_name.asc"),
-      runs: () => get("/runs?select=*,run_tents(dev_id,role)&order=starts_at.desc"),
+      runs: () => get("/runs?select=*,run_tents(dev_id,role,day_temp_c,night_temp_c,days,rh_target,trial_id,microcolony_id)&order=starts_at.desc"),
       async series(devId, from, to, bucketS) {
         const r = await fetch(base + "/rpc/readings_bucketed", {
           method: "POST",
@@ -100,19 +121,25 @@
         return (await r.json()).map((p) => ({ t: Date.parse(p.ts), temp_c: p.temp_c, rh: p.rh, vpd_kpa: p.vpd_kpa,
                                                room_temp_c: p.room_temp_c, room_rh: p.room_rh }));
       },
-      // Treatment edits need a signed-in lab member (see auth below).
-      async setTreatment(devId, temp, days) {
-        const token = await auth.token();
-        if (!token) throw new Error("Sign in to change treatments.");
-        const r = await fetch(`${base}/tents?dev_id=eq.${encodeURIComponent(devId)}`, {
-          method: "PATCH",
-          headers: { apikey: key, Authorization: `Bearer ${token}`, "Content-Type": "application/json",
-                     Prefer: "return=representation" },
-          body: JSON.stringify({ treatment_temp_c: temp, treatment_days: days,
-                                 treatment_updated_at: new Date().toISOString() }),
-        });
-        if (!r.ok) throw new Error(`save failed: ${r.status} ${await r.text()}`);
-        if (!(await r.json()).length) throw new Error("Your account isn't allowed to edit treatments.");
+      // Edits need a signed-in lab member listed in public.editors (see auth below).
+      async saveRun(run) {
+        const body = (({ name, round, starts_at, ends_at, day_start_hour, day_hours, notes }) =>
+          ({ name, round, starts_at, ends_at, day_start_hour, day_hours, notes }))(run);
+        const rows = await write(run.id ? `/runs?id=eq.${run.id}` : "/runs", run.id ? "PATCH" : "POST", body);
+        if (!rows.length) throw new Error("Your account isn't allowed to edit runs.");
+        return rows[0];
+      },
+      // row = {dev_id, day_temp_c, night_temp_c, days, rh_target, trial_id, microcolony_id}, or
+      // {dev_id} alone to take the chamber out of the run.
+      async setRunTent(runId, row) {
+        if (row.day_temp_c == null && row.days == null) {
+          await write(`/run_tents?run_id=eq.${runId}&dev_id=eq.${encodeURIComponent(row.dev_id)}`, "DELETE");
+          return;
+        }
+        const rows = await write("/run_tents?on_conflict=run_id,dev_id", "POST",
+          { ...RT_BLANK, ...row, run_id: runId, updated_at: new Date().toISOString() },
+          "resolution=merge-duplicates,return=representation");
+        if (!rows.length) throw new Error("Your account isn't allowed to edit treatments.");
       },
       authRoot: root, key,
       // Every stored reading for one tent, paged on the timestamp.
@@ -135,20 +162,24 @@
   function demoApi() {
     const now = Date.now();
     const runStart = now - 60 * HOUR;
-    const profile = [{ hour: 0, temp_c: 26 }, { hour: 24, temp_c: 34 }, { hour: 72, temp_c: 38 },
-                     { hour: 96, temp_c: 38 }, { hour: 120, temp_c: 26 }];
     const tents = Array.from({ length: 12 }, (_, i) => ({
-      dev_id: String(1000 + i), dev_name: `Tent ${String(i + 1).padStart(2, "0")}`, label: null,
+      dev_id: String(1000 + i), dev_name: `Chamber ${String(i + 1).padStart(2, "0")}`, label: null,
       online: i !== 10, latest_ts: new Date(i === 10 ? now - 3 * HOUR : now).toISOString(),
     }));
-    const runs = [{ id: 1, name: "Heat wave A (demo)", starts_at: new Date(runStart).toISOString(),
-                    ends_at: new Date(runStart + 120 * HOUR).toISOString(), profile,
-                    run_tents: tents.map((t, i) => ({ dev_id: t.dev_id, role: i < 6 ? "treatment" : "control" })) }];
+    const runs = [{ id: 1, name: "Round 1 (demo)", round: 1, starts_at: new Date(runStart).toISOString(),
+                    ends_at: new Date(runStart + 7 * 24 * HOUR).toISOString(), day_start_hour: 18, day_hours: 16,
+                    timezone: "America/Chicago", notes: "Simulated data",
+                    run_tents: tents.slice(0, 10).map((t, i) => {
+                      const day = 25 + 5 * (i % 5);
+                      return { ...RT_BLANK, dev_id: t.dev_id, day_temp_c: day, night_temp_c: nightFor(day),
+                               days: i % 2 ? 6 : 3, rh_target: 30, trial_id: 21 + i, microcolony_id: `r1-${String(i + 1).padStart(2, "0")}` };
+                    }) }];
     const noise = (seed, t) => Math.sin(t / 7.3e5 + seed * 1.7) * 0.4 + Math.sin(t / 2.1e5 + seed) * 0.25;
     function point(i, t) {
       const diurnal = 2.5 * Math.sin(((t / HOUR) % 24) / 24 * 2 * Math.PI - Math.PI / 2);
-      const treated = i < 6 && t >= runStart;
-      const base = treated ? targetAt(runs[0], t) : 25 + diurnal;
+      const rt = runs[0].run_tents.find((r) => r.dev_id === String(1000 + i));
+      const target = t >= runStart && rt ? targetAt(runs[0], rt, t) : null;
+      const base = target != null ? target - 0.4 : 22 + diurnal;
       const temp = base + noise(i, t) + (i % 3) * 0.3;
       const rh = 62 - (temp - 25) * 1.4 + noise(i + 5, t) * 3;
       const svp = 0.6108 * Math.exp((17.27 * temp) / (temp + 237.3));
@@ -160,7 +191,6 @@
       t.ports_at = new Date(now).toISOString();
       t.latest_room_temp_c = 22.4 + (i % 4) * 0.2;
       t.latest_room_rh = 31 + (i % 3);
-      if (i < 6) Object.assign(t, { treatment_temp_c: 35 + 5 * (i % 2), treatment_days: 3 + (i % 3) });
       t.ports = [
         { port: 1, portName: "Grow light", online: 1, speak: 8, loadState: 1, curMode: 7 },
         { port: 2, portName: "Heater", online: 1, speak: i < 6 ? 10 : 0, loadState: i < 6 ? 1 : 0, curMode: 3 },
@@ -185,8 +215,15 @@
         return out;
       },
       raw(devId, from, to) { return this.series(devId, from, to, 60); },
-      async setTreatment(devId, temp, days) {
-        Object.assign(tents.find((t) => t.dev_id === devId), { treatment_temp_c: temp, treatment_days: days });
+      async saveRun(run) {
+        if (run.id) { Object.assign(runs.find((r) => r.id === run.id), run); return run; }
+        const r = { ...run, id: Math.max(0, ...runs.map((x) => x.id)) + 1, timezone: "America/Chicago", run_tents: [] };
+        runs.unshift(r); return r;
+      },
+      async setRunTent(runId, row) {
+        const run = runs.find((r) => r.id === runId);
+        run.run_tents = run.run_tents.filter((r) => r.dev_id !== row.dev_id);
+        if (row.day_temp_c != null || row.days != null) run.run_tents.push({ ...RT_BLANK, ...row });
       },
     };
   }
@@ -198,16 +235,36 @@
   const tentById = (id) => state.tents.find((t) => t.dev_id === id);
   const currentRun = () => state.runs.find((r) => String(r.id) === state.runId);
 
-  function targetAt(run, t) {
-    const prof = (run && run.profile) || [];
-    if (!prof.length) return null;
-    const h = (t - Date.parse(run.starts_at)) / HOUR;
-    if (h < prof[0].hour || h > prof[prof.length - 1].hour) return null;
-    for (let k = 1; k < prof.length; k++) {
-      const a = prof[k - 1], b = prof[k];
-      if (h <= b.hour) return a.temp_c + (b.temp_c - a.temp_c) * ((h - a.hour) / (b.hour - a.hour || 1));
-    }
-    return prof[prof.length - 1].temp_c;
+  // Target for one chamber in a run. Each day, from day_start_hour for day_hours (in the
+  // run's time zone; the lab runs an inverted cycle, day 6 PM to 10 AM), the chamber
+  // targets its day temperature, and its night temperature the rest of the time. Its
+  // duration counts days from the run start; after that no target is drawn.
+  function localHour(t, tz) {
+    const cache = (localHour.fmt = localHour.fmt || new Map());
+    if (!cache.has(tz)) cache.set(tz, new Intl.DateTimeFormat("en-US", { timeZone: tz, hour: "numeric", minute: "numeric", hourCycle: "h23" }));
+    const parts = cache.get(tz).formatToParts(new Date(t));
+    return Number(parts.find((p) => p.type === "hour").value) + Number(parts.find((p) => p.type === "minute").value) / 60;
+  }
+  function inDay(run, t) {
+    const d0 = run.day_start_hour ?? 18, len = run.day_hours ?? 16;
+    return ((localHour(t, run.timezone || "America/Chicago") - d0 + 24) % 24) < len;
+  }
+  function inTreatment(run, rt, t) {
+    if (!run || !rt || rt.day_temp_c == null || !rt.days) return false;
+    const start = Date.parse(run.starts_at);
+    return t >= start && t < start + rt.days * 24 * HOUR && !(run.ends_at && t > Date.parse(run.ends_at));
+  }
+  function targetAt(run, rt, t) {
+    if (!inTreatment(run, rt, t)) return null;
+    const night = rt.night_temp_c ?? nightFor(rt.day_temp_c);
+    return inDay(run, t) ? rt.day_temp_c : night;
+  }
+  const rhTargetAt = (run, rt, t) => (inTreatment(run, rt, t) ? rt.rh_target ?? DEFAULT_RH : null);
+  const runTent = (run, devId) => (run ? run.run_tents.find((r) => r.dev_id === devId) : null);
+  const hourLabel = (h) => new Date(2000, 0, 1, Math.floor(h), Math.round((h % 1) * 60)).toLocaleTimeString([], { hour: "numeric", minute: "2-digit" });
+  function scheduleText(run) {
+    const d0 = run.day_start_hour ?? 18, len = run.day_hours ?? 16;
+    return `Day ${hourLabel(d0)}–${hourLabel((d0 + len) % 24)}, night ${hourLabel((d0 + len) % 24)}–${hourLabel(d0)}`;
   }
 
   function timeLabel(ms, spanH) {
@@ -242,30 +299,50 @@
   }
 
   // ------------------------------------------------------------- treatments
-  const TEMPS = [15, 20, 25, 30, 35, 40, 45];
-  const DAYS = [1, 2, 3, 4, 5, 6];
-  const treatmentLabel = (t) => t.treatment_temp_c && t.treatment_days
-    ? `${fmt(toUnit(t.treatment_temp_c), 0)}°${state.unit} · ${t.treatment_days} d` : "Not set";
+  const deg = (c) => `${fmt(toUnit(c), 0)}°${state.unit}`;
+  const treatmentLabel = (rt) => rt && rt.day_temp_c != null && rt.days
+    ? `${deg(rt.day_temp_c)} · ${rt.days} d` : "Not in run";
+  function treatmentMeta(rt) {
+    if (!rt || rt.day_temp_c == null) return "";
+    const bits = [`night ${deg(rt.night_temp_c ?? nightFor(rt.day_temp_c))}`, `${fmt(rt.rh_target ?? DEFAULT_RH, 0)}% RH`];
+    if (rt.trial_id != null) bits.push(`trial ${rt.trial_id}`);
+    if (rt.microcolony_id) bits.push(escapeHtml(rt.microcolony_id));
+    return `<div class="tmeta">${bits.join(" · ")}</div>`;
+  }
 
+  // A chamber's treatment belongs to the selected run.
   function treatmentHtml(t) {
+    const run = currentRun();
+    if (!run) return "";
+    const rt = runTent(run, t.dev_id);
     if (!auth.signedIn()) {
-      return `<div class="treat"><span class="tlabel">Treatment</span><span class="tvalue">${treatmentLabel(t)}</span></div>`;
+      return `<div class="treat"><span class="tlabel">Treatment</span><span class="tvalue">${treatmentLabel(rt)}</span>${treatmentMeta(rt)}</div>`;
     }
     const opt = (vals, cur, fmtFn) => `<option value="">–</option>` +
       vals.map((v) => `<option value="${v}"${Number(cur) === v ? " selected" : ""}>${fmtFn(v)}</option>`).join("");
     return `<div class="treat"><span class="tlabel">Treatment</span>
-      <select data-k="temp" aria-label="Treatment temperature">${opt(TEMPS, t.treatment_temp_c, (v) => `${fmt(toUnit(v), 0)}°${state.unit}`)}</select>
-      <select data-k="days" aria-label="Treatment duration">${opt(DAYS, t.treatment_days, (v) => `${v} day${v > 1 ? "s" : ""}`)}</select></div>`;
+      <select data-k="temp" aria-label="Day temperature">${opt(TEMPS, rt && rt.day_temp_c, deg)}</select>
+      <select data-k="days" aria-label="Duration">${opt(DAYS, rt && rt.days, (v) => `${v} day${v > 1 ? "s" : ""}`)}</select>${treatmentMeta(rt)}</div>`;
   }
 
   async function saveTreatment(t, el) {
+    const run = currentRun();
+    if (!run) return;
     const temp = Number(el.querySelector('select[data-k="temp"]').value) || null;
     const days = Number(el.querySelector('select[data-k="days"]').value) || null;
+    const old = runTent(run, t.dev_id) || {};
+    // A new day temperature brings its design night temperature; other fields are kept.
+    const row = { ...RT_BLANK, ...old, dev_id: t.dev_id, day_temp_c: temp, days,
+                  night_temp_c: temp === old.day_temp_c ? old.night_temp_c : nightFor(temp),
+                  rh_target: old.rh_target ?? DEFAULT_RH };
     try {
-      await api.setTreatment(t.dev_id, temp, days);
-      Object.assign(t, { treatment_temp_c: temp, treatment_days: days });
-      el.querySelector(".treat").classList.add("saved");
-      setTimeout(() => el.querySelector(".treat") && el.querySelector(".treat").classList.remove("saved"), 1500);
+      await api.setRunTent(run.id, row);
+      run.run_tents = run.run_tents.filter((r) => r.dev_id !== t.dev_id);
+      if (temp != null || days != null) run.run_tents.push(row);
+      renderTiles(); // redraws the card's night temperature and RH
+      const box = $("tiles").children[state.tents.indexOf(t)]?.querySelector(".treat");
+      if (box) { box.classList.add("saved"); setTimeout(() => box.classList.remove("saved"), 1500); }
+      loadCharts();
     } catch (e) { showError(e.message, 6000); renderTiles(); }
   }
 
@@ -338,7 +415,6 @@
     state.sparks = sparks;
     renderRoom(sparks);
     const run = currentRun();
-    const roles = new Map((run ? run.run_tents : []).map((rt) => [rt.dev_id, rt.role]));
     const host = $("tiles");
     host.innerHTML = "";
     for (const t of state.tents) {
@@ -350,10 +426,8 @@
       el.className = "tile" + (slot ? " selected" : "");
       el.setAttribute("aria-pressed", slot ? "true" : "false");
       if (slot) el.style.setProperty("--sel", `var(--series-${slot})`);
-      const role = roles.get(t.dev_id);
       el.innerHTML = `
-        <div class="name"><span class="swatch"></span>${escapeHtml(tentName(t))}
-          ${role ? `<span class="role">${role === "control" ? "Control" : "Treatment"}</span>` : ""}</div>
+        <div class="name"><span class="swatch"></span>${escapeHtml(tentName(t))}</div>
         <div class="big">${fmt(toUnit(t.latest_temp_c))}°${state.unit}</div>
         <div class="row"><span>${fmt(t.latest_rh, 0)}% RH</span><span>${fmt(t.latest_vpd_kpa, 2)} kPa</span></div>
         <svg viewBox="0 0 160 28" preserveAspectRatio="none" aria-hidden="true"><path d="${sparkPath(sparks[t.dev_id] || [])}"/></svg>
@@ -455,9 +529,7 @@
     const bucket = bucketFor(from, to);
     state.spanH = (to - from) / HOUR;
 
-    // Tents to fetch: the selection, plus every tent in the selected run (for group averages).
-    const runTents = run ? run.run_tents : [];
-    const ids = [...new Set([...state.selected, ...runTents.map((r) => r.dev_id)])];
+    const ids = [...state.selected];
     let byId = {};
     try {
       const results = await Promise.all(ids.map((id) => api.series(id, from, to, bucket)));
@@ -475,25 +547,16 @@
       at[id] = grid.map((t) => m.get(t) || null);
     }
 
-    const series = []; // {label, color, dash, width, values: {temp, rh, vpd}}
+    const series = []; // {label, color, width, temp, rh, vpd, target}
     const pick = (rows, key) => rows.map((p) => (p ? p[key] : null));
-    if (run) {
-      for (const role of ["treatment", "control"]) {
-        const members = runTents.filter((r) => r.role === role).map((r) => r.dev_id);
-        if (!members.length) continue;
-        const avg = (key) => grid.map((_, i) => mean(members.map((id) => at[id][i] && at[id][i][key])));
-        series.push({ label: `${role === "treatment" ? "Treatment" : "Control"} mean (${members.length})`,
-                      color: css(role === "treatment" ? "--text-primary" : "--text-secondary"), width: 3,
-                      temp: avg("temp_c"), rh: avg("rh"), vpd: avg("vpd_kpa") });
-      }
-    }
     for (const id of state.selected) {
-      const t = tentById(id);
+      const t = tentById(id), rt = runTent(run, id);
+      const target = rt ? grid.map((g) => targetAt(run, rt, g)) : null;
+      const rhTarget = rt ? grid.map((g) => rhTargetAt(run, rt, g)) : null;
       series.push({ label: t ? tentName(t) : id, color: css(`--series-${state.slotOf.get(id)}`), width: 2,
-                    temp: pick(at[id], "temp_c"), rh: pick(at[id], "rh"), vpd: pick(at[id], "vpd_kpa") });
+                    temp: pick(at[id], "temp_c"), rh: pick(at[id], "rh"), vpd: pick(at[id], "vpd_kpa"), target, rhTarget });
     }
-    let target = null;
-    if (run && run.profile && run.profile.length) target = grid.map((t) => targetAt(run, t));
+    const target = series.some((s) => s.target);
 
     state.lastSeries = { grid, series, target };
     drawCharts();
@@ -508,9 +571,13 @@
     }));
     const id = (v) => v;
     const tempSets = ds("temp", toUnit);
-    if (target) tempSets.unshift({ label: "Target", data: target.map(toUnit), borderColor: css("--target"),
-                                  borderDash: [6, 4], borderWidth: 2, pointHoverRadius: 0 });
-    const sets = { temp: tempSets, rh: ds("rh", id), vpd: ds("vpd", id) };
+    // Each chamber's target, dashed in the chamber's own color.
+    for (const s of series) if (s.target) tempSets.push({ label: `${s.label} target`, data: s.target.map(toUnit),
+      borderColor: s.color, backgroundColor: s.color, borderDash: [6, 4], borderWidth: 1.5, pointHoverRadius: 0 });
+    const rhSets = ds("rh", id);
+    for (const s of series) if (s.rhTarget) rhSets.push({ label: `${s.label} target`, data: s.rhTarget,
+      borderColor: s.color, backgroundColor: s.color, borderDash: [6, 4], borderWidth: 1.5, pointHoverRadius: 0 });
+    const sets = { temp: tempSets, rh: rhSets, vpd: ds("vpd", id) };
     for (const k of ["temp", "rh", "vpd"]) {
       charts[k].data.labels = grid;
       charts[k].data.datasets = sets[k];
@@ -523,15 +590,15 @@
 
   function renderLegend(series, target) {
     const items = series.map((s) => `<span><i style="background:${s.color};height:${s.width}px"></i>${escapeHtml(s.label)}</span>`);
-    if (target) items.unshift(`<span><i class="dash"></i>Target profile</span>`);
-    $("legend").innerHTML = items.length ? items.join("") : `<span class="hint">Select tents above, or pick a run.</span>`;
+    if (target) items.push(`<span><i class="dash"></i>Target (dashed)</span>`);
+    $("legend").innerHTML = items.length ? items.join("") : `<span class="hint">Select chambers above to compare.</span>`;
     const run = currentRun();
     const info = $("run-info");
     info.hidden = !run;
     if (run) {
       const start = new Date(run.starts_at).toLocaleString([], { dateStyle: "medium", timeStyle: "short" });
       const end = run.ends_at ? new Date(run.ends_at).toLocaleString([], { dateStyle: "medium", timeStyle: "short" }) : "ongoing";
-      info.textContent = `${run.name}: ${start} to ${end}. ${run.notes || ""}`;
+      info.textContent = `${run.name}: ${start} to ${end}. ${scheduleText(run)}. ${run.notes || ""}`;
     }
   }
 
@@ -539,13 +606,13 @@
     const { grid, series, target } = state.lastSeries || { grid: [], series: [] };
     const wrap = $("table-wrap");
     if (!series.length) { wrap.innerHTML = `<p class="empty">Nothing selected.</p>`; return; }
-    const head = `<tr><th>Time</th><th>Series</th>${target ? `<th>Target °${state.unit}</th>` : ""}<th>Temp °${state.unit}</th><th>RH %</th><th>VPD kPa</th></tr>`;
+    const head = `<tr><th>Time</th><th>Chamber</th>${target ? `<th>Target °${state.unit}</th>` : ""}<th>Temp °${state.unit}</th><th>RH %</th><th>VPD kPa</th></tr>`;
     const rows = [];
     for (let i = grid.length - 1; i >= 0 && rows.length < 2000; i--) {
       for (const s of series) {
         if (s.temp[i] == null && s.rh[i] == null) continue;
         rows.push(`<tr><td>${new Date(grid[i]).toLocaleString([], { dateStyle: "short", timeStyle: "short" })}</td>
-          <td>${escapeHtml(s.label)}</td>${target ? `<td>${fmt(toUnit(target[i]))}</td>` : ""}
+          <td>${escapeHtml(s.label)}</td>${target ? `<td>${s.target ? fmt(toUnit(s.target[i])) : "–"}</td>` : ""}
           <td>${fmt(toUnit(s.temp[i]))}</td><td>${fmt(s.rh[i], 0)}</td><td>${fmt(s.vpd[i], 2)}</td></tr>`);
       }
     }
@@ -580,7 +647,10 @@
   // ------------------------------------------------------------- sign-in UI
   function renderAuth() {
     const box = $("auth");
-    if (DEMO) { box.innerHTML = `<span class="hint">Demo: treatments editable</span>`; return; }
+    const canEdit = auth.signedIn();
+    $("run-edit").hidden = !canEdit;
+    $("run-change").hidden = !currentRun();
+    if (DEMO) { box.innerHTML = `<span class="hint">Demo: runs and treatments editable</span>`; return; }
     if (auth.signedIn()) {
       box.innerHTML = `<span class="hint">Signed in${auth.email() ? " as " + escapeHtml(auth.email()) : ""}</span> <button class="link" id="signout">Sign out</button>`;
       $("signout").onclick = () => { auth.signOut(); renderAuth(); renderTiles(); };
@@ -596,6 +666,104 @@
     }
   }
 
+  // ------------------------------------------------------------- run form
+  const localInput = (iso) => {
+    if (!iso) return "";
+    const d = new Date(iso);
+    return new Date(d.getTime() - d.getTimezoneOffset() * 60000).toISOString().slice(0, 16);
+  };
+  function openRunForm(run) {
+    const f = $("run-form");
+    $("run-form-h").textContent = run ? `Edit ${run.name}` : "New run";
+    f.dataset.id = run ? run.id : "";
+    const nextRound = Math.max(0, ...state.runs.map((r) => r.round || 0)) + 1;
+    f.elements.name.value = run ? run.name : `Round ${nextRound}`;
+    f.round.value = run ? run.round ?? "" : nextRound;
+    f.design.value = "";
+    const start = new Date(); start.setHours(18, 0, 0, 0);
+    f.starts_at.value = run ? localInput(run.starts_at) : localInput(start.toISOString());
+    f.ends_at.value = run ? localInput(run.ends_at) : "";
+    f.day_start_hour.innerHTML = Array.from({ length: 24 }, (_, h) => `<option value="${h}">${hourLabel(h)}</option>`).join("");
+    f.day_hours.innerHTML = Array.from({ length: 23 }, (_, k) => `<option value="${k + 1}">${k + 1} h</option>`).join("");
+    f.day_start_hour.value = run ? run.day_start_hour ?? 18 : 18;
+    f.day_hours.value = run ? run.day_hours ?? 16 : 16;
+    f.notes.value = run ? run.notes || "" : "";
+    $("run-dialog").showModal();
+  }
+  async function submitRunForm(e) {
+    e.preventDefault();
+    const f = e.target;
+    const run = { name: f.elements.name.value.trim(), starts_at: new Date(f.starts_at.value).toISOString(),
+                  ends_at: f.ends_at.value ? new Date(f.ends_at.value).toISOString() : null,
+                  round: f.round.value ? Number(f.round.value) : null,
+                  day_start_hour: Number(f.day_start_hour.value), day_hours: Number(f.day_hours.value),
+                  notes: f.notes.value.trim() || null };
+    if (f.dataset.id) run.id = Number(f.dataset.id);
+    if (run.ends_at && run.ends_at <= run.starts_at) { showError("The run has to end after it starts.", 5000); return; }
+    try {
+      let design = null;
+      if (f.design.files[0]) design = designRows(await f.design.files[0].text(), run.round);
+      const saved = await api.saveRun(run);
+      if (design) {
+        for (const row of design.rows) await api.setRunTent(saved.id, row);
+        if (design.skipped.length) showError(`Imported ${design.rows.length} chambers. Not matched to a controller: ${design.skipped.join(", ")}.`, 10000);
+      }
+      $("run-dialog").close();
+      await refresh();
+      selectRun(String(saved.id));
+    } catch (err) { showError(err.message, 6000); }
+  }
+  // Treatments for one round from the experiment design CSV (columns trial_id,
+  // experiment_round, chamber_id, microcolony_id, day_temp, temp_duration, rel_humidity,
+  // night_temp). chamber_id "chamber-09" matches the controller named "...chamber-09".
+  function parseCsv(text) {
+    const rows = []; let row = [], cell = "", quoted = false;
+    for (let i = 0; i < text.length; i++) {
+      const c = text[i];
+      if (quoted) { if (c === '"' && text[i + 1] === '"') { cell += '"'; i++; } else if (c === '"') quoted = false; else cell += c; }
+      else if (c === '"') quoted = true;
+      else if (c === ",") { row.push(cell); cell = ""; }
+      else if (c === "\n" || c === "\r") { if (c === "\r" && text[i + 1] === "\n") i++; row.push(cell); rows.push(row); row = []; cell = ""; }
+      else cell += c;
+    }
+    if (cell || row.length) { row.push(cell); rows.push(row); }
+    const head = rows.shift().map((h) => h.trim().toLowerCase());
+    return rows.filter((r) => r.some((c) => c.trim())).map((r) => Object.fromEntries(head.map((h, k) => [h, (r[k] || "").trim()])));
+  }
+  function designRows(text, round) {
+    if (round == null) throw new Error("Set the round number to import its treatments from the design file.");
+    const rows = parseCsv(text);
+    if (!rows.length || !("day_temp" in rows[0]) || !("chamber_id" in rows[0])) throw new Error("That file doesn't look like the experiment design CSV.");
+    const num = (v) => (v === "" || v == null ? null : Number(v));
+    const norm = (v) => String(v || "").toLowerCase().replace(/[^a-z0-9]/g, "");
+    const out = [], skipped = [];
+    for (const r of rows) {
+      if (Number(r.experiment_round) !== round || !r.chamber_id) continue;
+      const key = norm(r.chamber_id);
+      const tent = state.tents.find((t) => [t.label, t.dev_name, t.dev_code].some((n) => n && norm(n).endsWith(key)));
+      if (!tent) { skipped.push(r.chamber_id); continue; }
+      out.push({ ...RT_BLANK, dev_id: tent.dev_id, day_temp_c: num(r.day_temp), days: num(r.temp_duration),
+                 night_temp_c: num(r.night_temp) ?? nightFor(num(r.day_temp)), rh_target: num(r.rel_humidity) ?? DEFAULT_RH,
+                 trial_id: num(r.trial_id), microcolony_id: r.microcolony_id || null });
+    }
+    if (!out.length && !skipped.length) throw new Error(`The design file has no chambers assigned for round ${round}.`);
+    return { rows: out, skipped };
+  }
+
+  function selectRun(id) {
+    state.runId = id;
+    $("run-select").value = id;
+    setSeg("range", "hours", id ? -1 : state.hours);
+    // Opening a run with nothing selected shows its chambers (up to 8).
+    const run = currentRun();
+    if (run && !state.selected.length) {
+      for (const rt of run.run_tents.slice(0, MAX_SELECTED)) if (tentById(rt.dev_id)) {
+        state.slotOf.set(rt.dev_id, state.selected.length + 1); state.selected.push(rt.dev_id);
+      }
+    }
+    renderAuth(); renderTiles(); loadCharts();
+  }
+
   // ------------------------------------------------------------- CSV export
   // Raw minute readings (not the chart averages) for the selected tents, or
   // the run's tents, or every tent, over the time window on screen.
@@ -605,18 +773,23 @@
     let ids = state.selected.length ? [...state.selected]
             : run ? run.run_tents.map((r) => r.dev_id) : state.tents.map((t) => t.dev_id);
     if (run) ids = [...new Set([...ids, ...run.run_tents.map((r) => r.dev_id)])];
-    const roles = new Map((run ? run.run_tents : []).map((r) => [r.dev_id, r.role]));
     const { from, to } = window_();
     const q = (v) => (v == null ? "" : /[",\n]/.test(String(v)) ? `"${String(v).replace(/"/g, '""')}"` : String(v));
-    const lines = [["tent", "dev_id", run ? "role" : null, "timestamp_utc", "temp_c", "rh_pct", "vpd_kpa"].filter(Boolean).join(",")];
+    const lines = [["chamber", "dev_id", ...(run ? ["run", "round", "trial_id", "microcolony_id", "day_temp_c",
+                    "night_temp_c", "days", "rh_target", "period", "target_c"] : []),
+                    "timestamp_utc", "temp_c", "rh_pct", "vpd_kpa"].join(",")];
     btn.disabled = true;
     try {
       for (let k = 0; k < ids.length; k++) {
         btn.textContent = `Preparing ${k + 1} of ${ids.length}…`;
-        const t = tentById(ids[k]);
+        const t = tentById(ids[k]), rt = runTent(run, ids[k]);
+        const night = rt ? rt.night_temp_c ?? nightFor(rt.day_temp_c) : null;
+        const runCols = (p) => (run ? [q(run.name), q(run.round), q(rt && rt.trial_id), q(rt && rt.microcolony_id),
+          q(rt && rt.day_temp_c), q(night), q(rt && rt.days), q(rt && (rt.rh_target ?? DEFAULT_RH)),
+          inDay(run, p.t) ? "day" : "night", q(rt ? targetAt(run, rt, p.t) : null)] : []);
         for (const p of await api.raw(ids[k], from, to)) {
-          lines.push([q(t ? tentName(t) : ids[k]), q(ids[k]), run ? q(roles.get(ids[k]) || "") : null,
-                      new Date(p.t).toISOString(), q(p.temp_c), q(p.rh), q(p.vpd_kpa)].filter((x) => x !== null).join(","));
+          lines.push([q(t ? tentName(t) : ids[k]), q(ids[k]), ...runCols(p),
+                      new Date(p.t).toISOString(), q(p.temp_c), q(p.rh), q(p.vpd_kpa)].join(","));
         }
       }
       const stamp = (ms) => new Date(ms).toISOString().slice(0, 16).replace(/[:T]/g, "");
@@ -651,7 +824,7 @@
       state.hours = Number(b.dataset.hours);
       state.runId = ""; $("run-select").value = "";
       setSeg("range", "hours", state.hours);
-      renderTiles(); loadCharts();
+      renderAuth(); renderTiles(); loadCharts();
     });
     $("units").addEventListener("click", (e) => {
       const b = e.target.closest("button"); if (!b) return;
@@ -659,11 +832,11 @@
       setSeg("units", "unit", state.unit);
       renderTiles(); drawCharts();
     });
-    $("run-select").addEventListener("change", (e) => {
-      state.runId = e.target.value;
-      setSeg("range", "hours", state.runId ? -1 : state.hours);
-      renderTiles(); loadCharts();
-    });
+    $("run-select").addEventListener("change", (e) => selectRun(e.target.value));
+    $("run-new").addEventListener("click", () => openRunForm(null));
+    $("run-change").addEventListener("click", () => openRunForm(currentRun()));
+    $("run-cancel").addEventListener("click", () => $("run-dialog").close());
+    $("run-form").addEventListener("submit", submitRunForm);
     $("table-toggle").addEventListener("click", () => {
       state.showTable = !state.showTable;
       $("table-wrap").hidden = !state.showTable;
@@ -702,12 +875,7 @@
   initCharts();
   refresh().then(() => {
     // Start with the first run selected, if there is one, so the page opens on the experiment.
-    if (state.runs.length && !state.runId && !state.selected.length) {
-      state.runId = String(state.runs[0].id);
-      $("run-select").value = state.runId;
-      setSeg("range", "hours", -1);
-      renderTiles(); loadCharts();
-    }
+    if (state.runs.length && !state.runId && !state.selected.length) selectRun(String(state.runs[0].id));
   });
   setInterval(refresh, REFRESH_MS);
 })();

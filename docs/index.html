@@ -39,6 +39,10 @@
       <label>Run
         <select id="run-select"><option value="">No run selected</option></select>
       </label>
+      <span id="run-edit" class="run-edit" hidden>
+        <button class="link" id="run-new">New run</button>
+        <button class="link" id="run-change">Edit run</button>
+      </span>
       <div class="seg" id="range" role="group" aria-label="Time range">
         <button data-hours="6">6 h</button>
         <button data-hours="24" class="on">24 h</button>
@@ -57,10 +61,32 @@
   </div>
   <div id="error-banner" class="banner error" hidden></div>
 
+  <dialog id="run-dialog" class="run-dialog">
+    <form id="run-form" method="dialog">
+      <h2 id="run-form-h">New run</h2>
+      <div class="pair">
+        <label>Name <input name="name" required maxlength="80" placeholder="Round 1"></label>
+        <label>Round <input name="round" type="number" min="1" max="99"></label>
+      </div>
+      <div class="pair">
+        <label>Starts <input name="starts_at" type="datetime-local" required></label>
+        <label>Ends <input name="ends_at" type="datetime-local"></label>
+      </div>
+      <div class="pair">
+        <label>Day starts <select name="day_start_hour"></select></label>
+        <label>Day length <select name="day_hours"></select></label>
+      </div>
+      <label>Notes <textarea name="notes" rows="2"></textarea></label>
+      <label>Treatments from the design CSV (optional) <input name="design" type="file" accept=".csv,text/csv"></label>
+      <p class="hint">Times are in your browser's time zone. The design file fills in each chamber's day and night temperature, duration, RH, trial and microcolony for this round. You can also set day temperature and duration on each chamber's card.</p>
+      <div class="actions"><button type="button" class="link" id="run-cancel">Cancel</button><button type="submit" class="primary">Save run</button></div>
+    </form>
+  </dialog>
+
   <section aria-labelledby="tents-h">
     <div class="section-head">
-      <h2 id="tents-h">Tents</h2>
-      <p class="hint">Select up to 8 tents to compare below. Sparklines show the last 24 h of temperature.</p>
+      <h2 id="tents-h">Chambers</h2>
+      <p class="hint">Select up to 8 chambers to compare below. Sparklines show the last 24 h of temperature.</p>
     </div>
     <div id="tiles" class="tiles"></div>
   </section>

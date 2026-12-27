@@ -128,3 +128,17 @@ thead th { position: sticky; top: 0; background: var(--surface-1); }
 .ports .pstate { color: var(--text-secondary); font-variant-numeric: tabular-nums; }
 .ports .pmode em { font-style: normal; font-size: 10px; color: var(--text-secondary); border: 1px solid var(--border); border-radius: 4px; padding: 0 4px; }
 .room[hidden] { display: none; }
+
+/* Run editing */
+.run-edit { display: inline-flex; gap: 10px; }
+.run-edit[hidden] { display: none; }
+.run-dialog { border: 1px solid var(--border); border-radius: 10px; padding: 20px; background: var(--surface-1); color: var(--text-primary); max-width: 440px; width: calc(100% - 32px); }
+.run-dialog::backdrop { background: rgb(0 0 0 / 0.35); }
+.run-dialog h2 { margin: 0 0 12px; }
+.run-dialog form { display: grid; gap: 10px; }
+.run-dialog label { display: grid; gap: 4px; font-size: 13px; color: var(--text-secondary); }
+.run-dialog input, .run-dialog select, .run-dialog textarea { font: inherit; font-size: 14px; padding: 6px 8px; border: 1px solid var(--border); border-radius: 6px; background: var(--surface-1); color: var(--text-primary); }
+.run-dialog .pair { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; }
+.run-dialog .actions { display: flex; justify-content: flex-end; gap: 14px; align-items: center; }
+.run-dialog .primary { font: inherit; font-weight: 600; padding: 6px 14px; border: 0; border-radius: 6px; background: var(--accent); color: var(--accent-ink, #fff); cursor: pointer; }
+.treat .tmeta { flex-basis: 100%; color: var(--text-secondary); font-size: 11px; }
