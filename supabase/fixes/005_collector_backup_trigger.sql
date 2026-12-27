@@ -1,5 +1,6 @@
--- Backup trigger for the collector. GitHub's own schedule can be late or skip runs,
--- so this has Supabase start the "Collect tent readings" workflow every 15 minutes.
+-- Main trigger for the collector. GitHub's own schedule has proved unreliable for this
+-- repo, so this has Supabase start the "Collect tent readings" workflow every 5 minutes.
+-- (Change '*/5 * * * *' below to '*/2 * * * *' for fresher data; re-run to apply.)
 -- Runs never overlap (the workflow has a concurrency group) and re-reading a window
 -- just overwrites the same rows, so having both schedules is harmless.
 --
@@ -33,7 +34,7 @@ end $$;
 -- Re-running with the same job name replaces the schedule.
 select cron.schedule(
   'dispatch-collector',
-  '0,15,30,45 * * * *',
+  '*/5 * * * *',
   $$
   select net.http_post(
     url := 'https://api.github.com/repos/jhemberger/sim-tent-data-dashboard/actions/workflows/collect.yml/dispatches',

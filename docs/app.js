@@ -6,7 +6,7 @@
   const DEMO = !CFG.supabaseUrl || !CFG.supabaseAnonKey;
   const MAX_SELECTED = 8;
   const MAX_POINTS = 900; // per tent per chart; keeps each request under PostgREST's 1000-row cap
-  const REFRESH_MS = 5 * 60 * 1000;
+  const REFRESH_MS = 60 * 1000; // the collector runs every 5 minutes
   const HOUR = 3600 * 1000;
   // Experiment design (2026 heat wave pollination, response surface): day temperatures
   // 10-45 C in 5 C steps for 1-6 days, each with its own night temperature, at 30% RH.
