@@ -110,6 +110,8 @@
     }
     return {
       tents: () => get("/tents?select=*&order=sort_order.asc.nullslast,label.asc.nullslast,dev_name.asc"),
+      // The newest collection, once supabase/fixes/006 is applied (empty before that).
+      lastRun: () => get("/collector_runs?select=ran_at,ok,problems&order=ran_at.desc&limit=1").catch(() => []),
       runs: () => get("/runs?select=*,run_tents(dev_id,role,day_temp_c,night_temp_c,days,rh_target,trial_id,microcolony_id)&order=starts_at.desc"),
       async series(devId, from, to, bucketS) {
         const r = await fetch(base + "/rpc/readings_bucketed", {
@@ -203,6 +205,7 @@
     tents.forEach((t, i) => { const p = point(i, now); Object.assign(t, { latest_temp_c: p.temp_c, latest_rh: p.rh, latest_vpd_kpa: p.vpd_kpa }); });
     return {
       tents: async () => tents,
+      lastRun: async () => [{ ran_at: new Date(now).toISOString(), ok: true, problems: [] }],
       runs: async () => runs,
       async series(devId, from, to, bucketS) {
         const i = Number(devId) - 1000;
@@ -875,14 +878,18 @@
 
   async function refresh() {
     try {
-      const [tents, runs] = await Promise.all([api.tents(), api.runs()]);
+      const [tents, runs, lastRun] = await Promise.all([api.tents(), api.runs(), api.lastRun()]);
       state.tents = tents; state.runs = runs;
       const sel = $("run-select"), keep = sel.value;
       sel.innerHTML = `<option value="">No run selected</option>` +
         runs.map((r) => `<option value="${r.id}">${escapeHtml(r.name)}</option>`).join("");
       sel.value = keep;
       renderTiles();
-      $("updated").textContent = `${tents.length} chambers · updated ${new Date().toLocaleTimeString([], { hour: "numeric", minute: "2-digit" })}`;
+      const lr = lastRun[0];
+      const ago = lr ? Math.round((Date.now() - Date.parse(lr.ran_at)) / 60000) : null;
+      const collected = lr ? ` · collected ${ago < 1 ? "just now" : ago + " min ago"}${lr.ok ? "" : ` (${lr.problems.length} problem${lr.problems.length > 1 ? "s" : ""})`}` : "";
+      $("updated").textContent = `${tents.length} chambers${collected} · page updated ${new Date().toLocaleTimeString([], { hour: "numeric", minute: "2-digit" })}`;
+      $("updated").title = lr && !lr.ok ? lr.problems.join("\n") : "";
       const now = Date.now();
       const sparks = {};
       await Promise.all(tents.map(async (t) => { sparks[t.dev_id] = await api.series(t.dev_id, now - 24 * HOUR, now, 1800); }));
