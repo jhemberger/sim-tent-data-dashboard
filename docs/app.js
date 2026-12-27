@@ -28,7 +28,7 @@
   const api = DEMO ? demoApi() : supabaseApi(CFG.supabaseUrl, CFG.supabaseAnonKey);
 
   function supabaseApi(url, key) {
-    const base = url.replace(/\/$/, "") + "/rest/v1";
+    const base = url.replace(/\/+$/, "").replace(/\/rest\/v1$/, "") + "/rest/v1"; // accepts either form of the URL
     // New publishable keys (sb_publishable_...) are not JWTs and go only in apikey;
     // legacy anon JWTs (eyJ...) also go in Authorization.
     const headers = key.startsWith("eyJ") ? { apikey: key, Authorization: `Bearer ${key}` } : { apikey: key };

@@ -199,7 +199,7 @@ def auth_headers(key: str) -> dict:
 
 class Supabase:
     def __init__(self, url: str, key: str, session: requests.Session | None = None):
-        self.base = url.rstrip("/") + "/rest/v1"
+        self.base = url.rstrip("/").removesuffix("/rest/v1") + "/rest/v1"  # accepts either form
         self.http = session or requests.Session()
         self.http.headers.update(auth_headers(key))
 

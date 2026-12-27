@@ -82,3 +82,8 @@ def test_password_truncated_and_dedupe():
 def test_auth_headers_new_and_legacy_keys():
     assert c.auth_headers("sb_secret_abc") == {"apikey": "sb_secret_abc"}
     assert c.auth_headers("eyJhbGc.x.y") == {"apikey": "eyJhbGc.x.y", "Authorization": "Bearer eyJhbGc.x.y"}
+
+
+def test_supabase_url_with_or_without_rest_suffix():
+    for url in ("https://x.supabase.co", "https://x.supabase.co/", "https://x.supabase.co/rest/v1/"):
+        assert c.Supabase(url, "sb_secret_k").base == "https://x.supabase.co/rest/v1"
