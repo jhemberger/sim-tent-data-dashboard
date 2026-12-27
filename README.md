@@ -12,11 +12,11 @@ AC Infinity cloud ──(every 15 min, GitHub Actions)──▶ Supabase Postgre
   lists every controller and copies each one's logged history (about one reading a minute:
   temperature, humidity, VPD, port speeds) into Supabase. It resumes from the last stored
   reading, so a late or skipped run loses nothing.
-- **Database** (`supabase/schema.sql`): tents, readings, heat wave runs with a target
-  temperature profile, and which tents are treatment or control in each run.
+- **Database** (`supabase/schema.sql`): tents, readings, runs (experiment rounds)
+  with a day/night schedule, and each chamber's treatment in each run.
 - **Dashboard** (`docs/`): a static page on GitHub Pages. Live tiles for every tent,
-  and temperature, humidity and VPD charts that compare tents, treatment and control means,
-  and the run's target profile. With no Supabase settings it shows simulated demo data.
+  and temperature, humidity and VPD charts that compare chambers against
+  their day/night targets. With no Supabase settings it shows simulated demo data.
 
 AC Infinity has no official API. The collector uses the endpoints of the AC Infinity app, as
 documented by community projects, and could break if AC Infinity changes them.
@@ -57,33 +57,44 @@ documented by community projects, and could break if AC Infinity changes them.
 
 ## Chamber treatments and sign-in
 
-Each chamber card has a **treatment** setting: temperature (15–45 °C in 5° steps) and
-duration (1–6 days). Anyone can see them. Only signed-in lab members can change them.
+Treatments belong to a **run** (one experiment round). Anyone can see them. Only signed-in
+lab members can create runs or change treatments.
 
-1. Run `supabase/fixes/003_room_and_treatments.sql` (once).
+1. Run `supabase/fixes/003_room_and_treatments.sql` and then `supabase/fixes/004_run_treatments.sql` (once each).
 2. In Supabase *Authentication > Sign In / Providers*, keep **Email** on and turn **off**
    *Allow new users to sign up*.
 3. Under *Authentication > URL Configuration*, set the *Site URL* to the dashboard's address
    (e.g. `https://jhemberger.github.io/sim-tent-data-dashboard/`) and add it to *Redirect URLs*.
 4. Add each lab member under *Authentication > Users > Invite user*, and list them as editors
    in the SQL editor: `insert into public.editors (email) values ('name@umn.edu');`
-5. On the dashboard, enter your email and click the link in the email to sign in. The
-   dropdowns then appear and save as soon as they change.
+5. On the dashboard, enter your email and click the link in the email to sign in. *New run*
+   and *Edit run* then appear next to the run menu, and the chamber cards show dropdowns that
+   save as soon as they change.
 
 ## Room temperature
 
 The probe on each controller measures its tent. The controller's built-in sensor measures
 the room, and the header shows the average across controllers with a 24-hour sparkline.
 
-## Recording a heat wave run
+## Runs (experiment rounds)
 
-In the Supabase table editor:
+A run is one round of the experiment: a start, an optional end, and a day/night schedule.
+The lab runs an inverted cycle, so day is 6 PM to 10 AM and night is 10 AM to 6 PM by default.
+Each chamber in a run has a day temperature (10–45 °C), a night temperature, a duration
+(1–6 days from the run start), an RH target (30%), and its trial and microcolony ids.
+When its duration ends, the chamber returns to optimal conditions (25 °C day, 22 °C night)
+until the run ends.
 
-1. Add a row to `runs` with a name, `starts_at`, optional `ends_at`, and a `profile`, which is
-   the target temperature in °C by hours from the start, interpolated linearly:
-   `[{"hour":0,"temp_c":26},{"hour":24,"temp_c":34},{"hour":72,"temp_c":38},{"hour":96,"temp_c":26}]`
-2. Add one row per tent to `run_tents` with the run id, the tent's `dev_id` and `role`
-   (`treatment` or `control`).
+1. Sign in and click **New run**. Give the name, round number, start and end.
+2. Optionally pick the experiment design CSV. The rows for that round are matched to
+   controllers by `chamber_id` (`chamber-09` matches `ibug-hw-chamber-09`) and fill in every
+   chamber's treatment. Date columns in the file are ignored.
+3. Or set each chamber's day temperature and duration on its card. Its night temperature
+   follows the design (10→5, 15→10, 20→15, 25→22, 30→25, 35→27, 40→30, 45→33 °C).
+
+Selecting a run shows its chambers on the charts, each with a dashed target line in its own
+color. The CSV download adds the run, round, trial, microcolony, treatment, phase (treatment
+or recovery), day or night period, and target temperature to every reading.
 
 Give tents friendly names and an order with `label` and `sort_order` in `tents`.
 
