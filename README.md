@@ -53,6 +53,10 @@ Give tents friendly names and an order with `label` and `sort_order` in `tents`.
 
 ## Notes
 
+- CLOUDCOM controllers report readings as a list of sensors. When a probe is plugged into
+  a port, its reading is used for the tent. Otherwise the controller's built-in sensor is used.
+  Every sensor's raw values are kept in `readings.sensors`.
+
 - Readings are public to anyone with the dashboard link, because the page reads with the
   publishable key. To restrict this, turn on Supabase Auth and change the read policies.
 - Storage: 13 tents at one reading a minute is about 6.8 million rows a year, around 1 GB

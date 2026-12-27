@@ -114,4 +114,11 @@ create policy "public read" on public.run_tents for select to anon, authenticate
 grant usage on schema public to anon, authenticated;
 grant select on public.tents, public.readings, public.runs, public.run_tents to anon, authenticated;
 grant execute on function public.readings_bucketed(text[], timestamptz, timestamptz, integer)
-  to anon, authenticated;
+  to anon, authenticated, service_role;
+
+-- The collector writes with the secret key, which acts as service_role. Newer
+-- Supabase projects don't grant table access to it by default, so grant it here.
+grant usage on schema public to service_role;
+grant select, insert, update, delete on public.tents, public.readings, public.runs, public.run_tents
+  to service_role;
+
