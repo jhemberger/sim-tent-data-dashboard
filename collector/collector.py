@@ -1,0 +1,287 @@
+"""Pull logged readings from AC Infinity controllers into Supabase.
+
+Run on a schedule (see .github/workflows/collect.yml). Each run:
+  1. logs in to the AC Infinity cloud with ACI_EMAIL / ACI_PASSWORD,
+  2. lists every controller on the account and upserts it into `tents`,
+  3. for each controller, pages through its logged history from the last
+     stored reading (or BACKFILL_HOURS ago) up to now and upserts `readings`.
+
+Because the controller's own minute-by-minute log is copied, a run every
+15 minutes loses no resolution, and a missed run is filled in by the next.
+
+AC Infinity has no official API. This uses the endpoints of its mobile app,
+as documented by community projects. Only one login is live per account, so
+use a separate AC Infinity account that the controllers are shared with.
+
+Environment variables:
+  ACI_EMAIL, ACI_PASSWORD        AC Infinity account (required)
+  SUPABASE_URL                   e.g. https://abcd.supabase.co (required)
+  SUPABASE_SERVICE_KEY           service_role key (required, keep secret)
+  BACKFILL_HOURS                 history to fetch for a new tent (default 48)
+  DRY_RUN=1                      fetch and print, write nothing
+"""
+
+from __future__ import annotations
+
+import json
+import logging
+import os
+import sys
+import time
+from datetime import datetime, timezone
+from typing import Any, Iterable
+
+import requests
+
+ACI_BASE = "https://www.acinfinityserver.com/api"
+ACI_HEADERS = {"User-Agent": "okhttp/3.10.0"}
+PAGE_SIZE = 500
+MAX_PAGES_PER_DEVICE = 200  # safety stop: ~100k rows
+UPSERT_CHUNK = 1000
+
+log = logging.getLogger("collector")
+
+
+class ApiError(RuntimeError):
+    pass
+
+
+# ---------------------------------------------------------------------------
+# Decoding helpers (pure; unit tested)
+# ---------------------------------------------------------------------------
+
+def scaled(value: Any) -> float | None:
+    """AC Infinity sends readings as integers x100. Returns None if missing."""
+    if value is None or value == "":
+        return None
+    try:
+        return round(float(value) / 100.0, 2)
+    except (TypeError, ValueError):
+        return None
+
+
+def decode_port_speeds(packed: Any, port_count: int) -> list[int] | None:
+    """`portSpead` packs one 4-bit speed per port, port 1 in the lowest nibble."""
+    if packed is None or not port_count:
+        return None
+    try:
+        packed = int(packed)
+    except (TypeError, ValueError):
+        return None
+    return [(packed >> (4 * i)) & 0xF for i in range(port_count)]
+
+
+def iso(ts_seconds: int) -> str:
+    return datetime.fromtimestamp(int(ts_seconds), tz=timezone.utc).isoformat()
+
+
+def row_to_reading(dev_id: str, row: dict, port_count: int) -> dict | None:
+    created = row.get("createTime")
+    if created is None:
+        return None
+    vpd = row.get("vpdNums", row.get("vpdnums"))
+    sensors = row.get("sensorData") or row.get("sensors")
+    return {
+        "dev_id": dev_id,
+        "ts": iso(created),
+        "temp_c": scaled(row.get("temperature")),
+        "rh": scaled(row.get("humidity")),
+        "vpd_kpa": scaled(vpd),
+        "port_speeds": decode_port_speeds(row.get("portSpead"), port_count),
+        "sensors": sensors if sensors else None,
+    }
+
+
+def device_to_tent(dev: dict, now_iso: str) -> dict:
+    info = dev.get("deviceInfo") or {}
+    online = bool(dev.get("online"))
+    tent = {
+        "dev_id": str(dev["devId"]),
+        "dev_code": dev.get("devCode"),
+        "dev_name": dev.get("devName"),
+        "dev_type": dev.get("devType"),
+        "firmware": dev.get("firmwareVersion"),
+        "online": online,
+        "updated_at": now_iso,
+    }
+    if online:
+        tent.update(
+            last_seen_at=now_iso,
+            latest_ts=now_iso,
+            latest_temp_c=scaled(info.get("temperature")),
+            latest_rh=scaled(info.get("humidity")),
+            latest_vpd_kpa=scaled(info.get("vpdnums", info.get("vpdNums"))),
+        )
+    return tent
+
+
+def port_count_of(dev: dict) -> int:
+    count = dev.get("devPortCount")
+    if count:
+        return int(count)
+    ports = (dev.get("deviceInfo") or {}).get("ports") or []
+    return len(ports)
+
+
+# ---------------------------------------------------------------------------
+# AC Infinity client
+# ---------------------------------------------------------------------------
+
+class AcInfinity:
+    def __init__(self, email: str, password: str, session: requests.Session | None = None):
+        self.email = email
+        # The service truncates passwords to 25 characters.
+        self.password = password[:25]
+        self.http = session or requests.Session()
+        self.token: str | None = None
+
+    def _post(self, path: str, data: dict | None = None, params: dict | None = None) -> Any:
+        headers = dict(ACI_HEADERS)
+        if self.token:
+            headers["token"] = self.token
+        for attempt in range(4):
+            resp = self.http.post(f"{ACI_BASE}{path}", data=data, params=params,
+                                  headers=headers, timeout=30)
+            if resp.status_code >= 500 and attempt < 3:
+                time.sleep(2 ** attempt)
+                continue
+            resp.raise_for_status()
+            body = resp.json()
+            if body.get("code") != 200:
+                raise ApiError(f"{path}: code {body.get('code')} {body.get('msg')}")
+            return body.get("data")
+        raise ApiError(f"{path}: server error after retries")
+
+    def login(self) -> None:
+        # The form field really is "appPasswordl" (trailing lowercase L).
+        data = self._post("/user/appUserLogin",
+                          data={"appEmail": self.email, "appPasswordl": self.password})
+        self.token = str(data["appId"])
+
+    def devices(self) -> list[dict]:
+        return self._post("/user/devInfoListAll", params={"userId": self.token}) or []
+
+    def history(self, dev_id: str, start: int, end: int) -> Iterable[dict]:
+        """Yield logged rows for one device from start to end (unix seconds)."""
+        cursor = start
+        for _ in range(MAX_PAGES_PER_DEVICE):
+            data = self._post("/log/dataPage", data={
+                "appId": self.token, "devId": dev_id, "time": cursor,
+                "endTime": end, "pageNum": 1, "pageSize": PAGE_SIZE,
+            }) or {}
+            rows = data.get("rows") or []
+            if not rows:
+                return
+            yield from rows
+            last = max(int(r.get("createTime") or 0) for r in rows)
+            # pageNum is ignored by the server; advance the time cursor instead.
+            if last < cursor or len(rows) < PAGE_SIZE:
+                return
+            cursor = last + 1
+        log.warning("device %s: stopped after %d pages", dev_id, MAX_PAGES_PER_DEVICE)
+
+
+# ---------------------------------------------------------------------------
+# Supabase (PostgREST) client
+# ---------------------------------------------------------------------------
+
+class Supabase:
+    def __init__(self, url: str, key: str, session: requests.Session | None = None):
+        self.base = url.rstrip("/") + "/rest/v1"
+        self.http = session or requests.Session()
+        self.http.headers.update({"apikey": key, "Authorization": f"Bearer {key}"})
+
+    def upsert(self, table: str, rows: list[dict], on_conflict: str) -> None:
+        for i in range(0, len(rows), UPSERT_CHUNK):
+            chunk = rows[i:i + UPSERT_CHUNK]
+            resp = self.http.post(
+                f"{self.base}/{table}", params={"on_conflict": on_conflict},
+                data=json.dumps(chunk),
+                headers={"Content-Type": "application/json",
+                         "Prefer": "resolution=merge-duplicates,return=minimal"},
+                timeout=60)
+            if resp.status_code >= 300:
+                raise ApiError(f"upsert {table}: {resp.status_code} {resp.text[:300]}")
+
+    def last_reading_ts(self, dev_id: str) -> int | None:
+        resp = self.http.get(f"{self.base}/readings", params={
+            "select": "ts", "dev_id": f"eq.{dev_id}", "order": "ts.desc", "limit": 1,
+        }, timeout=30)
+        resp.raise_for_status()
+        rows = resp.json()
+        if not rows:
+            return None
+        return int(datetime.fromisoformat(rows[0]["ts"]).timestamp())
+
+
+# ---------------------------------------------------------------------------
+# Main
+# ---------------------------------------------------------------------------
+
+def dedupe(readings: list[dict]) -> list[dict]:
+    """PostgREST rejects a batch that touches the same key twice."""
+    seen: dict[tuple, dict] = {}
+    for r in readings:
+        seen[(r["dev_id"], r["ts"])] = r
+    return list(seen.values())
+
+
+def run(env: dict[str, str]) -> int:
+    dry = env.get("DRY_RUN") == "1"
+    backfill_s = int(float(env.get("BACKFILL_HOURS", "48")) * 3600)
+    aci = AcInfinity(env["ACI_EMAIL"], env["ACI_PASSWORD"])
+    db = None if dry else Supabase(env["SUPABASE_URL"], env["SUPABASE_SERVICE_KEY"])
+
+    aci.login()
+    devices = aci.devices()
+    now = int(time.time())
+    now_iso = iso(now)
+    log.info("found %d controllers", len(devices))
+
+    tents = [device_to_tent(d, now_iso) for d in devices]
+    if db:
+        # A PostgREST batch must share one set of keys, and offline tents
+        # leave out the latest_* fields so their last reading is kept.
+        for group in (True, False):
+            batch = [t for t in tents if t["online"] is group]
+            if batch:
+                db.upsert("tents", batch, "dev_id")
+
+    failures = 0
+    total = 0
+    for dev in devices:
+        dev_id = str(dev["devId"])
+        name = dev.get("devName") or dev_id
+        try:
+            last = db.last_reading_ts(dev_id) if db else None
+            start = (last + 1) if last else now - backfill_s
+            ports = port_count_of(dev)
+            readings = [r for r in (row_to_reading(dev_id, row, ports)
+                                    for row in aci.history(dev_id, start, now)) if r]
+            readings = dedupe(readings)
+            if db and readings:
+                db.upsert("readings", readings, "dev_id,ts")
+            elif dry and readings:
+                log.info("sample: %s", readings[-1])
+            total += len(readings)
+            log.info("%s: %d new readings", name, len(readings))
+        except Exception as exc:  # keep going so one bad tent doesn't block the rest
+            failures += 1
+            log.error("%s: %s", name, exc)
+
+    log.info("done: %d readings, %d tents failed", total, failures)
+    return 1 if failures and failures == len(devices) else 0
+
+
+def main() -> None:
+    logging.basicConfig(level=logging.INFO, format="%(levelname)s %(message)s")
+    missing = [k for k in ("ACI_EMAIL", "ACI_PASSWORD") if not os.environ.get(k)]
+    if os.environ.get("DRY_RUN") != "1":
+        missing += [k for k in ("SUPABASE_URL", "SUPABASE_SERVICE_KEY") if not os.environ.get(k)]
+    if missing:
+        sys.exit(f"missing environment variables: {', '.join(missing)}")
+    sys.exit(run(dict(os.environ)))
+
+
+if __name__ == "__main__":
+    main()

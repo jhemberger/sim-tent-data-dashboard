@@ -1,0 +1,65 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Heat wave tents</title>
+  <link rel="stylesheet" href="style.css">
+  <script src="config.js"></script>
+  <script src="https://cdn.jsdelivr.net/npm/chart.js@4.4.7/dist/chart.umd.js"></script>
+  <script src="app.js" defer></script>
+</head>
+<body>
+<div class="viz-root">
+  <header class="top">
+    <div>
+      <h1>Heat wave tents</h1>
+      <p class="sub" id="updated">Loading…</p>
+    </div>
+    <div class="controls" role="toolbar" aria-label="Filters">
+      <label>Run
+        <select id="run-select"><option value="">No run selected</option></select>
+      </label>
+      <div class="seg" id="range" role="group" aria-label="Time range">
+        <button data-hours="6">6 h</button>
+        <button data-hours="24" class="on">24 h</button>
+        <button data-hours="168">7 d</button>
+        <button data-hours="720">30 d</button>
+      </div>
+      <div class="seg" id="units" role="group" aria-label="Temperature unit">
+        <button data-unit="C" class="on">°C</button>
+        <button data-unit="F">°F</button>
+      </div>
+    </div>
+  </header>
+
+  <div id="demo-banner" class="banner" hidden>
+    Showing simulated demo data. Add your Supabase URL and anon key to <code>docs/config.js</code> to see your tents.
+  </div>
+  <div id="error-banner" class="banner error" hidden></div>
+
+  <section aria-labelledby="tents-h">
+    <div class="section-head">
+      <h2 id="tents-h">Tents</h2>
+      <p class="hint">Select up to 8 tents to compare below. Sparklines show the last 24 h of temperature.</p>
+    </div>
+    <div id="tiles" class="tiles"></div>
+  </section>
+
+  <section aria-labelledby="cmp-h">
+    <div class="section-head">
+      <h2 id="cmp-h">Compare</h2>
+      <div class="legend" id="legend"></div>
+      <button id="table-toggle" class="link">Show table</button>
+    </div>
+    <div id="run-info" class="run-info" hidden></div>
+    <div class="charts">
+      <figure class="chart"><figcaption id="temp-cap">Temperature</figcaption><div class="canvas-wrap"><canvas id="chart-temp"></canvas></div></figure>
+      <figure class="chart"><figcaption>Relative humidity (%)</figcaption><div class="canvas-wrap"><canvas id="chart-rh"></canvas></div></figure>
+      <figure class="chart"><figcaption>VPD (kPa)</figcaption><div class="canvas-wrap"><canvas id="chart-vpd"></canvas></div></figure>
+    </div>
+    <div id="table-wrap" class="table-wrap" hidden></div>
+  </section>
+</div>
+</body>
+</html>
