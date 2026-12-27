@@ -16,7 +16,7 @@ use a separate AC Infinity account that the controllers are shared with.
 Environment variables:
   ACI_EMAIL, ACI_PASSWORD        AC Infinity account (required)
   SUPABASE_URL                   e.g. https://abcd.supabase.co (required)
-  SUPABASE_SERVICE_KEY           service_role key (required, keep secret)
+  SUPABASE_SERVICE_KEY           secret key, sb_secret_... (required, keep secret)
   BACKFILL_HOURS                 history to fetch for a new tent (default 48)
   DRY_RUN=1                      fetch and print, write nothing
 """
@@ -185,11 +185,23 @@ class AcInfinity:
 # Supabase (PostgREST) client
 # ---------------------------------------------------------------------------
 
+def auth_headers(key: str) -> dict:
+    """Headers for the Supabase Data API.
+
+    New keys (sb_secret_..., sb_publishable_...) are not JWTs and go only in
+    `apikey`. Legacy JWT keys (eyJ...) also go in `Authorization: Bearer`.
+    """
+    headers = {"apikey": key}
+    if key.startswith("eyJ"):
+        headers["Authorization"] = f"Bearer {key}"
+    return headers
+
+
 class Supabase:
     def __init__(self, url: str, key: str, session: requests.Session | None = None):
-        self.base = url.rstrip("/") + "/rest/v1"
+        self.base = url.rstrip("/").removesuffix("/rest/v1") + "/rest/v1"  # accepts either form
         self.http = session or requests.Session()
-        self.http.headers.update({"apikey": key, "Authorization": f"Bearer {key}"})
+        self.http.headers.update(auth_headers(key))
 
     def upsert(self, table: str, rows: list[dict], on_conflict: str) -> None:
         for i in range(0, len(rows), UPSERT_CHUNK):
