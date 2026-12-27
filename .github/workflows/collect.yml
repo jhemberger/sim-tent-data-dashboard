@@ -2,7 +2,9 @@ name: Collect tent readings
 
 on:
   schedule:
-    - cron: "*/15 * * * *"   # GitHub may delay scheduled runs; the next run fills any gap
+    # Off the top of the hour, when GitHub is busiest. GitHub can delay or skip
+    # scheduled runs; the next run fills any gap, and supabase/fixes/005 adds a backup trigger.
+    - cron: "7,22,37,52 * * * *"
   workflow_dispatch:
     inputs:
       backfill_hours:

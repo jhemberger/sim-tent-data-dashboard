@@ -41,6 +41,10 @@ documented by community projects, and could break if AC Infinity changes them.
 
 ## Keeping the record safe
 
+- **Backup trigger.** GitHub's schedule can run late or skip runs, especially on a new repo.
+  `supabase/fixes/005_collector_backup_trigger.sql` has Supabase start the collector every
+  15 minutes as well. It needs a fine-grained GitHub token limited to this repo with
+  *Actions: Read and write*; the steps are at the top of the file.
 - **Alerts.** A collector run fails when a controller is offline, when a tent has had no new
   reading for 90 minutes, or when collection errors. GitHub emails you about failed runs if
   *Settings > Notifications > Actions* (your account settings) is set to notify on failed
