@@ -133,7 +133,7 @@ def test_health_problem():
 
 def test_sanitize_drops_account_and_network_fields():
     raw = {"ports": [{"port": 1, "portName": "Light", "appEmail": "x@y"}],
-           "appEmail": "x@y", "wifiName": "lab", "macAddr": "aa", "ipAddr": "1.2.3.4", "speak": 5, "description": "d"}
+           "appEmail": "x@y", "wifiName": "lab", "macAddr": "aa", "devMacAddr": "80E8", "wifiMac": "x", "ipAddr": "1.2.3.4", "speak": 5, "description": "d"}
     assert c.sanitize(raw) == {"ports": [{"port": 1, "portName": "Light"}], "speak": 5, "description": "d"}
 
 

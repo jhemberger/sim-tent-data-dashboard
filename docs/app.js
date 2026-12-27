@@ -281,16 +281,24 @@
     [/a\/?c\b|air ?con|cool|chill/i, "bi-snow"], [/fan|exhaust|intake|vent|blower|circ/i, "bi-fan"],
     [/pump|water/i, "bi-water"], [/co2|co₂/i, "bi-cloud"],
   ];
+  function prettyPortName(raw) {
+    if (!raw) return "";
+    if (!/^common_/.test(raw)) return raw;
+    const words = raw.replace(/^common_/, "").replace(/_/g, " ");
+    return words.charAt(0).toUpperCase() + words.slice(1);
+  }
   const iconFor = (name) => (ICONS.find(([re]) => re.test(name)) || [null, "bi-plug"])[1];
 
   function portsOf(t) {
+    // Port 0 is the controller itself. Default names come as app keys like
+    // "common_grow_light"; names you set in the app come through as typed.
     return (Array.isArray(t.ports) ? t.ports : [])
-      .filter((p) => p && (Number(p.online) === 1 || p.portName))
+      .filter((p) => p && Number(p.port) > 0 && (Number(p.online) === 1 || p.portName))
       .map((p) => {
         const level = num(p.speak, p.speed, p.curSpeed);
         const on = Number(p.loadState) === 1 || (level != null && level > 0);
         const mode = MODES[num(p.curMode, p.atType, p.modeType, p.mode)] || null;
-        const name = p.portName || `Port ${p.port}`;
+        const name = prettyPortName(p.portName) || `Port ${p.port}`;
         return { port: p.port, name, connected: Number(p.online) !== 0, on, level, mode, icon: iconFor(name, p) };
       })
       .sort((a, b) => (a.port || 0) - (b.port || 0));
