@@ -179,15 +179,16 @@ def device_to_tent(dev: dict, now_iso: str) -> dict:
     return tent
 
 
-PRIVATE_KEY_PARTS = ("email", "appid", "token", "password", "ssid", "wifi")
-PRIVATE_KEYS = {"mac", "macaddr", "macaddress", "ip", "ipaddr", "ipaddress", "userid"}
+PRIVATE_KEY_PARTS = ("email", "appid", "token", "password", "ssid", "wifi", "macaddr",
+                     "macaddress", "ipaddr", "ipaddress", "userid")
+PRIVATE_KEYS = {"mac", "ip"}
 
 
 def sanitize(value: Any) -> Any:
     """Copy of an API payload without account or network details, safe to publish."""
     if isinstance(value, dict):
         return {k: sanitize(v) for k, v in value.items()
-                if k.lower() not in PRIVATE_KEYS
+                if k.lower() not in PRIVATE_KEYS and not k.lower().endswith("mac")
                 and not any(p in k.lower() for p in PRIVATE_KEY_PARTS)}
     if isinstance(value, list):
         return [sanitize(v) for v in value]
