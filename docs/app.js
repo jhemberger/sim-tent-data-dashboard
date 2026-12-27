@@ -16,6 +16,7 @@
   const NIGHT_FOR = { 10: 5, 15: 10, 20: 15, 25: 22, 30: 25, 35: 27, 40: 30, 45: 33 };
   const nightFor = (day) => (day == null ? null : NIGHT_FOR[day] ?? null);
   const DEFAULT_RH = 30;
+  const RECOVERY = { day: 25, night: 22 }; // "optimal" conditions after a chamber's treatment ends
   const RT_BLANK = { role: "treatment", day_temp_c: null, night_temp_c: null, days: null, rh_target: null,
                      trial_id: null, microcolony_id: null };
 
@@ -238,7 +239,8 @@
   // Target for one chamber in a run. Each day, from day_start_hour for day_hours (in the
   // run's time zone; the lab runs an inverted cycle, day 6 PM to 10 AM), the chamber
   // targets its day temperature, and its night temperature the rest of the time. Its
-  // duration counts days from the run start; after that no target is drawn.
+  // duration counts days from the run start; after that it returns to optimal
+  // conditions (25 C day, 22 C night) until the run ends.
   function localHour(t, tz) {
     const cache = (localHour.fmt = localHour.fmt || new Map());
     if (!cache.has(tz)) cache.set(tz, new Intl.DateTimeFormat("en-US", { timeZone: tz, hour: "numeric", minute: "numeric", hourCycle: "h23" }));
@@ -249,17 +251,20 @@
     const d0 = run.day_start_hour ?? 18, len = run.day_hours ?? 16;
     return ((localHour(t, run.timezone || "America/Chicago") - d0 + 24) % 24) < len;
   }
-  function inTreatment(run, rt, t) {
-    if (!run || !rt || rt.day_temp_c == null || !rt.days) return false;
+  // "treatment", "recovery" (duration over, run still going) or null (outside the run).
+  function phaseAt(run, rt, t) {
+    if (!run || !rt || rt.day_temp_c == null || !rt.days) return null;
     const start = Date.parse(run.starts_at);
-    return t >= start && t < start + rt.days * 24 * HOUR && !(run.ends_at && t > Date.parse(run.ends_at));
+    if (t < start || (run.ends_at && t > Date.parse(run.ends_at))) return null;
+    return t < start + rt.days * 24 * HOUR ? "treatment" : "recovery";
   }
   function targetAt(run, rt, t) {
-    if (!inTreatment(run, rt, t)) return null;
-    const night = rt.night_temp_c ?? nightFor(rt.day_temp_c);
-    return inDay(run, t) ? rt.day_temp_c : night;
+    const phase = phaseAt(run, rt, t);
+    if (!phase) return null;
+    if (phase === "recovery") return inDay(run, t) ? RECOVERY.day : RECOVERY.night;
+    return inDay(run, t) ? rt.day_temp_c : rt.night_temp_c ?? nightFor(rt.day_temp_c);
   }
-  const rhTargetAt = (run, rt, t) => (inTreatment(run, rt, t) ? rt.rh_target ?? DEFAULT_RH : null);
+  const rhTargetAt = (run, rt, t) => (phaseAt(run, rt, t) ? rt.rh_target ?? DEFAULT_RH : null);
   const runTent = (run, devId) => (run ? run.run_tents.find((r) => r.dev_id === devId) : null);
   const hourLabel = (h) => new Date(2000, 0, 1, Math.floor(h), Math.round((h % 1) * 60)).toLocaleTimeString([], { hour: "numeric", minute: "2-digit" });
   function scheduleText(run) {
@@ -776,7 +781,7 @@
     const { from, to } = window_();
     const q = (v) => (v == null ? "" : /[",\n]/.test(String(v)) ? `"${String(v).replace(/"/g, '""')}"` : String(v));
     const lines = [["chamber", "dev_id", ...(run ? ["run", "round", "trial_id", "microcolony_id", "day_temp_c",
-                    "night_temp_c", "days", "rh_target", "period", "target_c"] : []),
+                    "night_temp_c", "days", "rh_target", "phase", "period", "target_c"] : []),
                     "timestamp_utc", "temp_c", "rh_pct", "vpd_kpa"].join(",")];
     btn.disabled = true;
     try {
@@ -786,7 +791,7 @@
         const night = rt ? rt.night_temp_c ?? nightFor(rt.day_temp_c) : null;
         const runCols = (p) => (run ? [q(run.name), q(run.round), q(rt && rt.trial_id), q(rt && rt.microcolony_id),
           q(rt && rt.day_temp_c), q(night), q(rt && rt.days), q(rt && (rt.rh_target ?? DEFAULT_RH)),
-          inDay(run, p.t) ? "day" : "night", q(rt ? targetAt(run, rt, p.t) : null)] : []);
+          q(phaseAt(run, rt, p.t)), inDay(run, p.t) ? "day" : "night", q(rt ? targetAt(run, rt, p.t) : null)] : []);
         for (const p of await api.raw(ids[k], from, to)) {
           lines.push([q(t ? tentName(t) : ids[k]), q(ids[k]), ...runCols(p),
                       new Date(p.t).toISOString(), q(p.temp_c), q(p.rh), q(p.vpd_kpa)].join(","));

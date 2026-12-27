@@ -82,6 +82,8 @@ A run is one round of the experiment: a start, an optional end, and a day/night 
 The lab runs an inverted cycle, so day is 6 PM to 10 AM and night is 10 AM to 6 PM by default.
 Each chamber in a run has a day temperature (10–45 °C), a night temperature, a duration
 (1–6 days from the run start), an RH target (30%), and its trial and microcolony ids.
+When its duration ends, the chamber returns to optimal conditions (25 °C day, 22 °C night)
+until the run ends.
 
 1. Sign in and click **New run**. Give the name, round number, start and end.
 2. Optionally pick the experiment design CSV. The rows for that round are matched to
@@ -91,8 +93,8 @@ Each chamber in a run has a day temperature (10–45 °C), a night temperature, 
    follows the design (10→5, 15→10, 20→15, 25→22, 30→25, 35→27, 40→30, 45→33 °C).
 
 Selecting a run shows its chambers on the charts, each with a dashed target line in its own
-color. The CSV download adds the run, round, trial, microcolony, treatment, day or night
-period, and target temperature to every reading.
+color. The CSV download adds the run, round, trial, microcolony, treatment, phase (treatment
+or recovery), day or night period, and target temperature to every reading.
 
 Give tents friendly names and an order with `label` and `sort_order` in `tents`.
 
