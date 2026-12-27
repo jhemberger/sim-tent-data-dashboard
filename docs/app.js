@@ -27,8 +27,57 @@
   // ------------------------------------------------------------------ data
   const api = DEMO ? demoApi() : supabaseApi(CFG.supabaseUrl, CFG.supabaseAnonKey);
 
+  // ------------------------------------------------------------------ sign-in
+  // Email magic link (Supabase Auth, no library). Only users you add in Supabase
+  // can sign in, and only those listed in public.editors can change treatments.
+  const auth = (() => {
+    const KEY = "sb_session";
+    let session = JSON.parse(localStorage.getItem(KEY) || "null");
+    const save = (s) => { session = s; s ? localStorage.setItem(KEY, JSON.stringify(s)) : localStorage.removeItem(KEY); };
+    // Returning from the emailed link: tokens arrive in the URL fragment.
+    const frag = new URLSearchParams(location.hash.slice(1));
+    if (frag.get("access_token")) {
+      save({ access_token: frag.get("access_token"), refresh_token: frag.get("refresh_token"),
+             expires_at: Date.now() + Number(frag.get("expires_in") || 3600) * 1000, email: null });
+      history.replaceState(null, "", location.pathname + location.search);
+    }
+    const email = () => {
+      if (!session) return null;
+      if (session.email) return session.email;
+      try { return JSON.parse(atob(session.access_token.split(".")[1].replace(/-/g, "+").replace(/_/g, "/"))).email; }
+      catch { return null; }
+    };
+    return {
+      demo: DEMO,
+      signedIn: () => DEMO || !!session,
+      email: () => (DEMO ? "demo" : email()),
+      async token() {
+        if (DEMO || !session) return DEMO ? "demo" : null;
+        if (Date.now() > session.expires_at - 60000) {
+          const r = await fetch(`${api.authRoot}/auth/v1/token?grant_type=refresh_token`, {
+            method: "POST", headers: { apikey: api.key, "Content-Type": "application/json" },
+            body: JSON.stringify({ refresh_token: session.refresh_token }) });
+          if (!r.ok) { save(null); return null; }
+          const j = await r.json();
+          save({ access_token: j.access_token, refresh_token: j.refresh_token,
+                 expires_at: Date.now() + j.expires_in * 1000, email: j.user && j.user.email });
+        }
+        return session.access_token;
+      },
+      async sendLink(address) {
+        const redirect = location.origin + location.pathname;
+        const r = await fetch(`${api.authRoot}/auth/v1/otp?redirect_to=${encodeURIComponent(redirect)}`, {
+          method: "POST", headers: { apikey: api.key, "Content-Type": "application/json" },
+          body: JSON.stringify({ email: address, create_user: false }) });
+        if (!r.ok) throw new Error((await r.json().catch(() => ({}))).msg || `sign-in failed (${r.status})`);
+      },
+      signOut() { save(null); },
+    };
+  })();
+
   function supabaseApi(url, key) {
-    const base = url.replace(/\/+$/, "").replace(/\/rest\/v1$/, "") + "/rest/v1"; // accepts either form of the URL
+    const root = url.replace(/\/+$/, "").replace(/\/rest\/v1$/, "");
+    const base = root + "/rest/v1"; // accepts either form of the URL
     // New publishable keys (sb_publishable_...) are not JWTs and go only in apikey;
     // legacy anon JWTs (eyJ...) also go in Authorization.
     const headers = key.startsWith("eyJ") ? { apikey: key, Authorization: `Bearer ${key}` } : { apikey: key };
@@ -48,8 +97,24 @@
                                  p_to: new Date(to).toISOString(), p_bucket_seconds: bucketS }),
         });
         if (!r.ok) throw new Error(`readings: ${r.status} ${await r.text()}`);
-        return (await r.json()).map((p) => ({ t: Date.parse(p.ts), temp_c: p.temp_c, rh: p.rh, vpd_kpa: p.vpd_kpa }));
+        return (await r.json()).map((p) => ({ t: Date.parse(p.ts), temp_c: p.temp_c, rh: p.rh, vpd_kpa: p.vpd_kpa,
+                                               room_temp_c: p.room_temp_c, room_rh: p.room_rh }));
       },
+      // Treatment edits need a signed-in lab member (see auth below).
+      async setTreatment(devId, temp, days) {
+        const token = await auth.token();
+        if (!token) throw new Error("Sign in to change treatments.");
+        const r = await fetch(`${base}/tents?dev_id=eq.${encodeURIComponent(devId)}`, {
+          method: "PATCH",
+          headers: { apikey: key, Authorization: `Bearer ${token}`, "Content-Type": "application/json",
+                     Prefer: "return=representation" },
+          body: JSON.stringify({ treatment_temp_c: temp, treatment_days: days,
+                                 treatment_updated_at: new Date().toISOString() }),
+        });
+        if (!r.ok) throw new Error(`save failed: ${r.status} ${await r.text()}`);
+        if (!(await r.json()).length) throw new Error("Your account isn't allowed to edit treatments.");
+      },
+      authRoot: root, key,
       // Every stored reading for one tent, paged on the timestamp.
       async raw(devId, from, to) {
         const out = [];
@@ -87,8 +152,23 @@
       const temp = base + noise(i, t) + (i % 3) * 0.3;
       const rh = 62 - (temp - 25) * 1.4 + noise(i + 5, t) * 3;
       const svp = 0.6108 * Math.exp((17.27 * temp) / (temp + 237.3));
-      return { t, temp_c: +temp.toFixed(2), rh: +rh.toFixed(1), vpd_kpa: +(svp * (1 - rh / 100)).toFixed(2) };
+      const roomT = 22.5 + 0.8 * Math.sin(((t / HOUR) % 24) / 24 * 2 * Math.PI) + noise(i + 9, t) * 0.3;
+      return { t, temp_c: +temp.toFixed(2), rh: +rh.toFixed(1), vpd_kpa: +(svp * (1 - rh / 100)).toFixed(2),
+               room_temp_c: +roomT.toFixed(2), room_rh: +(31 + noise(i + 3, t) * 2).toFixed(1) };
     }
+    tents.forEach((t, i) => {
+      t.ports_at = new Date(now).toISOString();
+      t.latest_room_temp_c = 22.4 + (i % 4) * 0.2;
+      t.latest_room_rh = 31 + (i % 3);
+      if (i < 6) Object.assign(t, { treatment_temp_c: 35 + 5 * (i % 2), treatment_days: 3 + (i % 3) });
+      t.ports = [
+        { port: 1, portName: "Grow light", online: 1, speak: 8, loadState: 1, curMode: 7 },
+        { port: 2, portName: "Heater", online: 1, speak: i < 6 ? 10 : 0, loadState: i < 6 ? 1 : 0, curMode: 3 },
+        { port: 3, portName: "Exhaust fan", online: 1, speak: 3 + (i % 3), loadState: 1, curMode: 3 },
+        { port: 4, portName: "Humidifier", online: 1, speak: 0, loadState: 0, curMode: 1 },
+        { port: 5, portName: "", online: 0 },
+      ];
+    });
     tents.forEach((t, i) => { const p = point(i, now); Object.assign(t, { latest_temp_c: p.temp_c, latest_rh: p.rh, latest_vpd_kpa: p.vpd_kpa }); });
     return {
       tents: async () => tents,
@@ -105,6 +185,9 @@
         return out;
       },
       raw(devId, from, to) { return this.series(devId, from, to, 60); },
+      async setTreatment(devId, temp, days) {
+        Object.assign(tents.find((t) => t.dev_id === devId), { treatment_temp_c: temp, treatment_days: days });
+      },
     };
   }
 
@@ -158,6 +241,74 @@
     return { key: "good", label: "Online" };
   }
 
+  // ------------------------------------------------------------- treatments
+  const TEMPS = [15, 20, 25, 30, 35, 40, 45];
+  const DAYS = [1, 2, 3, 4, 5, 6];
+  const treatmentLabel = (t) => t.treatment_temp_c && t.treatment_days
+    ? `${fmt(toUnit(t.treatment_temp_c), 0)}°${state.unit} · ${t.treatment_days} d` : "Not set";
+
+  function treatmentHtml(t) {
+    if (!auth.signedIn()) {
+      return `<div class="treat"><span class="tlabel">Treatment</span><span class="tvalue">${treatmentLabel(t)}</span></div>`;
+    }
+    const opt = (vals, cur, fmtFn) => `<option value="">–</option>` +
+      vals.map((v) => `<option value="${v}"${Number(cur) === v ? " selected" : ""}>${fmtFn(v)}</option>`).join("");
+    return `<div class="treat"><span class="tlabel">Treatment</span>
+      <select data-k="temp" aria-label="Treatment temperature">${opt(TEMPS, t.treatment_temp_c, (v) => `${fmt(toUnit(v), 0)}°${state.unit}`)}</select>
+      <select data-k="days" aria-label="Treatment duration">${opt(DAYS, t.treatment_days, (v) => `${v} day${v > 1 ? "s" : ""}`)}</select></div>`;
+  }
+
+  async function saveTreatment(t, el) {
+    const temp = Number(el.querySelector('select[data-k="temp"]').value) || null;
+    const days = Number(el.querySelector('select[data-k="days"]').value) || null;
+    try {
+      await api.setTreatment(t.dev_id, temp, days);
+      Object.assign(t, { treatment_temp_c: temp, treatment_days: days });
+      el.querySelector(".treat").classList.add("saved");
+      setTimeout(() => el.querySelector(".treat") && el.querySelector(".treat").classList.remove("saved"), 1500);
+    } catch (e) { showError(e.message, 6000); renderTiles(); }
+  }
+
+  // ------------------------------------------------------------- peripherals
+  // Mode codes as the AC Infinity app numbers them (curMode / atType / modeType).
+  const MODES = { 1: "Off", 2: "On", 3: "Auto", 4: "Timer", 5: "Timer", 6: "Cycle", 7: "Schedule", 8: "VPD" };
+  const num = (...vals) => { for (const v of vals) if (v !== undefined && v !== null && v !== "") return Number(v); return null; };
+
+  // Bootstrap Icons (the set the lab website uses), picked from the device name.
+  const ICONS = [
+    [/light|lamp|led|grow/i, "bi-lightbulb"], [/heat|warm/i, "bi-fire"],
+    [/dehumid/i, "bi-moisture"], [/humid|mist|fog/i, "bi-droplet-half"],
+    [/a\/?c\b|air ?con|cool|chill/i, "bi-snow"], [/fan|exhaust|intake|vent|blower|circ/i, "bi-fan"],
+    [/pump|water/i, "bi-water"], [/co2|co₂/i, "bi-cloud"],
+  ];
+  const iconFor = (name) => (ICONS.find(([re]) => re.test(name)) || [null, "bi-plug"])[1];
+
+  function portsOf(t) {
+    return (Array.isArray(t.ports) ? t.ports : [])
+      .filter((p) => p && (Number(p.online) === 1 || p.portName))
+      .map((p) => {
+        const level = num(p.speak, p.speed, p.curSpeed);
+        const on = Number(p.loadState) === 1 || (level != null && level > 0);
+        const mode = MODES[num(p.curMode, p.atType, p.modeType, p.mode)] || null;
+        const name = p.portName || `Port ${p.port}`;
+        return { port: p.port, name, connected: Number(p.online) !== 0, on, level, mode, icon: iconFor(name, p) };
+      })
+      .sort((a, b) => (a.port || 0) - (b.port || 0));
+  }
+
+  function portsHtml(t) {
+    const ports = portsOf(t);
+    if (!ports.length) return "";
+    const rows = ports.map((p) => {
+      const state = !p.connected ? "Not connected" : p.on ? (p.level != null ? `${p.level}/10` : "On") : "Off";
+      const mode = p.connected && p.mode && p.mode !== "Off" && p.mode !== "On" ? `<em>${p.mode}</em>` : "";
+      return `<li class="${!p.connected ? "nc" : p.on ? "on" : "off"}" title="${escapeHtml(p.name)}: ${state}${p.mode ? ", " + p.mode : ""}">
+        <span class="pdot"></span><i class="bi ${p.icon}" aria-hidden="true"></i><span class="pname">${escapeHtml(p.name)}</span>
+        <span class="pstate">${state}</span><span class="pmode">${mode}</span></li>`;
+    }).join("");
+    return `<ul class="ports" aria-label="Devices">${rows}</ul>`;
+  }
+
   // ------------------------------------------------------------- tiles
   function sparkPath(points, w = 160, h = 28) {
     const ys = points.map((p) => p.temp_c).filter((v) => v != null);
@@ -177,6 +328,7 @@
 
   function renderTiles(sparks = state.sparks || {}) {
     state.sparks = sparks;
+    renderRoom(sparks);
     const run = currentRun();
     const roles = new Map((run ? run.run_tents : []).map((rt) => [rt.dev_id, rt.role]));
     const host = $("tiles");
@@ -184,7 +336,9 @@
     for (const t of state.tents) {
       const s = statusOf(t);
       const slot = state.slotOf.get(t.dev_id);
-      const el = document.createElement("button");
+      const el = document.createElement("article");
+      el.tabIndex = 0;
+      el.setAttribute("role", "button");
       el.className = "tile" + (slot ? " selected" : "");
       el.setAttribute("aria-pressed", slot ? "true" : "false");
       if (slot) el.style.setProperty("--sel", `var(--series-${slot})`);
@@ -195,8 +349,14 @@
         <div class="big">${fmt(toUnit(t.latest_temp_c))}°${state.unit}</div>
         <div class="row"><span>${fmt(t.latest_rh, 0)}% RH</span><span>${fmt(t.latest_vpd_kpa, 2)} kPa</span></div>
         <svg viewBox="0 0 160 28" preserveAspectRatio="none" aria-hidden="true"><path d="${sparkPath(sparks[t.dev_id] || [])}"/></svg>
+        ${treatmentHtml(t)}
+        ${portsHtml(t)}
         <div class="status"><span class="dot" style="background:var(--${s.key})"></span>${s.label}</div>`;
-      el.addEventListener("click", () => toggleTent(t.dev_id));
+      el.addEventListener("click", (e) => { if (!e.target.closest(".treat")) toggleTent(t.dev_id); });
+      el.addEventListener("keydown", (e) => {
+        if ((e.key === "Enter" || e.key === " ") && e.target === el) { e.preventDefault(); toggleTent(t.dev_id); }
+      });
+      for (const sel of el.querySelectorAll(".treat select")) sel.addEventListener("change", () => saveTreatment(t, el));
       host.appendChild(el);
     }
   }
@@ -267,6 +427,8 @@
   }
 
   function initCharts() {
+    Chart.defaults.font.family = '"Reddit Mono", ui-monospace, SFMono-Regular, Menlo, monospace';
+    Chart.defaults.font.size = 11;
     charts.temp = makeChart("chart-temp", 1, () => `°${state.unit}`);
     charts.rh = makeChart("chart-rh", 0, () => "%");
     charts.vpd = makeChart("chart-vpd", 2, () => " kPa");
@@ -382,6 +544,50 @@
     wrap.innerHTML = `<table><thead>${head}</thead><tbody>${rows.join("")}</tbody></table>`;
   }
 
+  // ------------------------------------------------------------- room
+  // Room = average of the controllers' built-in sensors (the probes are in the tents).
+  function renderRoom(sparks = state.sparks || {}) {
+    const box = $("room");
+    const live = state.tents.filter((t) => t.online !== false && t.latest_room_temp_c != null);
+    if (!live.length) { box.hidden = true; return; }
+    box.hidden = false;
+    const temps = live.map((t) => t.latest_room_temp_c);
+    const rhs = live.map((t) => t.latest_room_rh).filter((v) => v != null);
+    const avg = mean(temps);
+    $("room-temp").textContent = `${fmt(toUnit(avg))}°${state.unit}`;
+    $("room-detail").textContent = `${rhs.length ? fmt(mean(rhs), 0) + "% RH · " : ""}avg of ${live.length} controller${live.length > 1 ? "s" : ""}` +
+      (live.length > 1 ? ` · range ${fmt(toUnit(Math.min(...temps)))}–${fmt(toUnit(Math.max(...temps)))}°` : "");
+    // 24 h sparkline of the average across controllers.
+    const byT = new Map();
+    for (const t of live) for (const p of sparks[t.dev_id] || []) {
+      if (p.room_temp_c == null) continue;
+      const a = byT.get(p.t) || []; a.push(p.room_temp_c); byT.set(p.t, a);
+    }
+    const pts = [...byT.entries()].sort((a, b) => a[0] - b[0]).map(([t, v]) => ({ t, temp_c: toUnit(mean(v)) }));
+    $("room-spark").innerHTML = `<path d="${sparkPath(pts, 200, 36)}"/>`;
+    const lo = pts.length ? Math.min(...pts.map((p) => p.temp_c)) : null, hi = pts.length ? Math.max(...pts.map((p) => p.temp_c)) : null;
+    $("room-range").textContent = pts.length ? `24 h: ${fmt(lo)}–${fmt(hi)}°` : "";
+  }
+
+  // ------------------------------------------------------------- sign-in UI
+  function renderAuth() {
+    const box = $("auth");
+    if (DEMO) { box.innerHTML = `<span class="hint">Demo: treatments editable</span>`; return; }
+    if (auth.signedIn()) {
+      box.innerHTML = `<span class="hint">Signed in${auth.email() ? " as " + escapeHtml(auth.email()) : ""}</span> <button class="link" id="signout">Sign out</button>`;
+      $("signout").onclick = () => { auth.signOut(); renderAuth(); renderTiles(); };
+    } else {
+      box.innerHTML = `<form id="signin" class="signin"><input type="email" required placeholder="lab email" aria-label="Email to sign in">
+        <button class="link" type="submit">Email me a sign-in link</button></form>`;
+      $("signin").onsubmit = async (e) => {
+        e.preventDefault();
+        const addr = e.target.querySelector("input").value.trim();
+        try { await auth.sendLink(addr); box.innerHTML = `<span class="hint">Check ${escapeHtml(addr)} for a sign-in link.</span>`; }
+        catch (err) { showError(err.message, 6000); }
+      };
+    }
+  }
+
   // ------------------------------------------------------------- CSV export
   // Raw minute readings (not the chart averages) for the selected tents, or
   // the run's tents, or every tent, over the time window on screen.
@@ -482,6 +688,7 @@
   }
 
   $("demo-banner").hidden = !DEMO;
+  renderAuth();
   setSeg("units", "unit", state.unit);
   wire();
   initCharts();

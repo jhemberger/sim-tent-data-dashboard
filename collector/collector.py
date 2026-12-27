@@ -99,6 +99,27 @@ def sensor_value(sensors: Any, sensor_type: int) -> float | None:
     return scaled(best.get("sensorData"))
 
 
+def builtin_value(sensors: Any, sensor_type: int) -> float | None:
+    """The controller's own sensor (accessPort 0), which sits in the room."""
+    if not isinstance(sensors, list):
+        return None
+    for s in sensors:
+        if (isinstance(s, dict) and s.get("sensorType") == sensor_type
+                and s.get("accessPort") in (0, None) and s.get("sensorData") is not None):
+            return scaled(s.get("sensorData"))
+    return None
+
+
+def room(record: dict) -> tuple[float | None, float | None]:
+    """Room temperature and humidity from the controller's built-in sensor, when a
+    probe is reporting the tent; otherwise the built-in sensor is the tent reading."""
+    sensors = record.get("sensors") or record.get("sensorData")
+    if not isinstance(sensors, list) or not any(
+            isinstance(s, dict) and s.get("accessPort") not in (0, None) for s in sensors):
+        return None, None
+    return builtin_value(sensors, SENSOR_TEMP), builtin_value(sensors, SENSOR_RH)
+
+
 def climate(record: dict) -> tuple[float | None, float | None, float | None]:
     """Temperature, humidity and VPD from a log row or a deviceInfo block."""
     sensors = record.get("sensors") or record.get("sensorData")
@@ -119,6 +140,7 @@ def row_to_reading(dev_id: str, row: dict, port_count: int) -> dict | None:
     if created is None:
         return None
     temp, rh, vpd = climate(row)
+    room_temp, room_rh = room(row)
     sensors = row.get("sensors") or row.get("sensorData")
     speeds = decode_port_speeds(row.get("portSpead"), port_count)
     return {
@@ -127,6 +149,8 @@ def row_to_reading(dev_id: str, row: dict, port_count: int) -> dict | None:
         "temp_c": temp,
         "rh": rh,
         "vpd_kpa": vpd,
+        "room_temp_c": room_temp,
+        "room_rh": room_rh,
         "port_speeds": speeds if speeds and any(speeds) else None,
         "sensors": sensors if sensors else None,
     }
@@ -146,10 +170,28 @@ def device_to_tent(dev: dict, now_iso: str) -> dict:
     }
     if online:
         tent["last_seen_at"] = now_iso
+        tent["ports"] = sanitize(info.get("ports") or [])
+        tent["device_info"] = sanitize({k: v for k, v in info.items() if k != "sensors"})
+        tent["ports_at"] = now_iso
         temp, rh, vpd = climate(info)
         if temp is not None or rh is not None:
             tent.update(latest_ts=now_iso, latest_temp_c=temp, latest_rh=rh, latest_vpd_kpa=vpd)
     return tent
+
+
+PRIVATE_KEY_PARTS = ("email", "appid", "token", "password", "ssid", "wifi")
+PRIVATE_KEYS = {"mac", "macaddr", "macaddress", "ip", "ipaddr", "ipaddress", "userid"}
+
+
+def sanitize(value: Any) -> Any:
+    """Copy of an API payload without account or network details, safe to publish."""
+    if isinstance(value, dict):
+        return {k: sanitize(v) for k, v in value.items()
+                if k.lower() not in PRIVATE_KEYS
+                and not any(p in k.lower() for p in PRIVATE_KEY_PARTS)}
+    if isinstance(value, list):
+        return [sanitize(v) for v in value]
+    return value
 
 
 def port_count_of(dev: dict) -> int:
@@ -232,6 +274,14 @@ def auth_headers(key: str) -> dict:
     return headers
 
 
+# Columns added by supabase/fixes/002 and 003. Until those are run, rows are
+# stored without them rather than failing.
+OPTIONAL_COLUMNS = {
+    "tents": ("ports", "device_info", "ports_at", "latest_room_temp_c", "latest_room_rh"),
+    "readings": ("room_temp_c", "room_rh"),
+}
+
+
 class Supabase:
     def __init__(self, url: str, key: str, session: requests.Session | None = None):
         self.base = url.rstrip("/").removesuffix("/rest/v1") + "/rest/v1"  # accepts either form
@@ -247,6 +297,16 @@ class Supabase:
                 headers={"Content-Type": "application/json",
                          "Prefer": "resolution=merge-duplicates,return=minimal"},
                 timeout=60)
+            if resp.status_code >= 300 and table in OPTIONAL_COLUMNS and "PGRST204" in resp.text:
+                log.warning("%s: newer columns missing; run the SQL in supabase/fixes/", table)
+                trimmed = [{k: v for k, v in r.items() if k not in OPTIONAL_COLUMNS[table]}
+                           for r in chunk]
+                resp = self.http.post(
+                    f"{self.base}/{table}", params={"on_conflict": on_conflict},
+                    data=json.dumps(trimmed),
+                    headers={"Content-Type": "application/json",
+                             "Prefer": "resolution=merge-duplicates,return=minimal"},
+                    timeout=60)
             if resp.status_code >= 300:
                 raise ApiError(f"upsert {table}: {resp.status_code} {resp.text[:300]}")
 
@@ -287,6 +347,7 @@ def latest_from(readings: list[dict]) -> dict | None:
     for r in sorted(readings, key=lambda r: r["ts"], reverse=True):
         if r["temp_c"] is not None or r["rh"] is not None:
             return {"dev_id": r["dev_id"], "latest_ts": r["ts"], "latest_temp_c": r["temp_c"],
+                    "latest_room_temp_c": r.get("room_temp_c"), "latest_room_rh": r.get("room_rh"),
                     "latest_rh": r["rh"], "latest_vpd_kpa": r["vpd_kpa"]}
     return None
 

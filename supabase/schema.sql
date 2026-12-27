@@ -21,6 +21,14 @@ create table if not exists public.tents (
   latest_temp_c  real,
   latest_rh      real,
   latest_vpd_kpa real,
+  latest_room_temp_c real,
+  latest_room_rh     real,
+  treatment_temp_c   smallint check (treatment_temp_c between 15 and 45),
+  treatment_days     smallint check (treatment_days between 1 and 6),
+  treatment_updated_at timestamptz,
+  ports          jsonb,                     -- devices on each port, as last reported
+  device_info    jsonb,                     -- rest of the controller's status block
+  ports_at       timestamptz,
   updated_at     timestamptz not null default now()
 );
 
@@ -33,10 +41,26 @@ create table if not exists public.readings (
   temp_c      real,
   rh          real,
   vpd_kpa     real,
+  room_temp_c real,                         -- controller's built-in sensor (room)
+  room_rh     real,
   port_speeds smallint[],                   -- speed 0-10 per port, port 1 first
   sensors     jsonb,                        -- extra sensor payload, if any
   primary key (dev_id, ts)
 );
+-- Columns added after the first release (no-ops on a fresh install).
+alter table public.tents add column if not exists ports       jsonb;
+alter table public.tents add column if not exists device_info jsonb;
+alter table public.tents add column if not exists ports_at    timestamptz;
+alter table public.readings add column if not exists room_temp_c real;
+alter table public.readings add column if not exists room_rh     real;
+alter table public.tents add column if not exists latest_room_temp_c real;
+alter table public.tents add column if not exists latest_room_rh     real;
+alter table public.tents add column if not exists treatment_temp_c   smallint
+  check (treatment_temp_c between 15 and 45);
+alter table public.tents add column if not exists treatment_days     smallint
+  check (treatment_days between 1 and 6);
+alter table public.tents add column if not exists treatment_updated_at timestamptz;
+
 create index if not exists readings_ts_idx on public.readings (ts);
 
 -- ---------------------------------------------------------------------------
@@ -65,28 +89,25 @@ create table if not exists public.run_tents (
 -- Downsampled readings for charts. Averages readings into fixed buckets so a
 -- week across 13 tents stays a small response.
 -- ---------------------------------------------------------------------------
-create or replace function public.readings_bucketed(
+drop function if exists public.readings_bucketed(text[], timestamptz, timestamptz, integer);
+create function public.readings_bucketed(
   p_dev_ids        text[],
   p_from           timestamptz,
   p_to             timestamptz,
   p_bucket_seconds integer default 300
 )
-returns table (dev_id text, ts timestamptz, temp_c real, rh real, vpd_kpa real, n integer)
-language sql
-stable
-security invoker
+returns table (dev_id text, ts timestamptz, temp_c real, rh real, vpd_kpa real,
+               room_temp_c real, room_rh real, n integer)
+language sql stable security invoker
 as $$
   select r.dev_id,
          to_timestamp(floor(extract(epoch from r.ts) / greatest(p_bucket_seconds, 60))
                       * greatest(p_bucket_seconds, 60)) as ts,
-         avg(r.temp_c)::real,
-         avg(r.rh)::real,
-         avg(r.vpd_kpa)::real,
+         avg(r.temp_c)::real, avg(r.rh)::real, avg(r.vpd_kpa)::real,
+         avg(r.room_temp_c)::real, avg(r.room_rh)::real,
          count(*)::integer
   from public.readings r
-  where r.dev_id = any (p_dev_ids)
-    and r.ts >= p_from
-    and r.ts <  p_to
+  where r.dev_id = any (p_dev_ids) and r.ts >= p_from and r.ts < p_to
   group by 1, 2
   order by 1, 2;
 $$;
@@ -122,3 +143,32 @@ grant usage on schema public to service_role;
 grant select, insert, update, delete on public.tents, public.readings, public.runs, public.run_tents
   to service_role;
 
+-- ---------------------------------------------------------------------------
+-- Who may change treatments from the dashboard: signed-in users whose email
+-- is listed here. Add lab members with:
+--   insert into public.editors (email) values ('someone@umn.edu');
+-- Nobody can read this table through the public API.
+-- ---------------------------------------------------------------------------
+create table if not exists public.editors (
+  email    text primary key,
+  added_at timestamptz not null default now()
+);
+alter table public.editors enable row level security;
+revoke all on public.editors from anon, authenticated;
+
+create or replace function public.is_editor()
+returns boolean
+language sql stable security definer set search_path = public
+as $$
+  select exists (select 1 from public.editors
+                 where lower(email) = lower(coalesce(auth.jwt() ->> 'email', '')));
+$$;
+revoke all on function public.is_editor() from public;
+grant execute on function public.is_editor() to authenticated;
+
+-- Editors may change only the treatment columns of a tent.
+revoke update on public.tents from authenticated;
+grant update (treatment_temp_c, treatment_days, treatment_updated_at) on public.tents to authenticated;
+drop policy if exists "editors set treatments" on public.tents;
+create policy "editors set treatments" on public.tents
+  for update to authenticated using (public.is_editor()) with check (public.is_editor());
