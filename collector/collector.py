@@ -18,6 +18,9 @@ Environment variables:
   SUPABASE_URL                   e.g. https://abcd.supabase.co (required)
   SUPABASE_SERVICE_KEY           secret key, sb_secret_... (required, keep secret)
   BACKFILL_HOURS                 history to fetch for a new tent (default 48)
+  STALE_MINUTES                  fail the run (GitHub then emails you) when a tent's
+                                 newest reading is older than this (default 90)
+  IGNORE_DEV_IDS                 comma-separated devIds to leave out of that check
   DRY_RUN=1                      fetch and print, write nothing
 """
 
@@ -306,6 +309,9 @@ def run(env: dict[str, str]) -> int:
 
     failures = 0
     total = 0
+    stale_after = int(float(env.get("STALE_MINUTES", "90")) * 60)
+    ignored = {x.strip() for x in env.get("IGNORE_DEV_IDS", "").split(",") if x.strip()}
+    problems: list[str] = []
     for dev in devices:
         dev_id = str(dev["devId"])
         name = dev.get("devName") or dev_id
@@ -325,12 +331,33 @@ def run(env: dict[str, str]) -> int:
                 log.info("sample: %s", readings[-1])
             total += len(readings)
             log.info("%s: %d new readings", name, len(readings))
+            newest = max([last or 0] + [int(datetime.fromisoformat(r["ts"]).timestamp())
+                                         for r in readings])
+            problem = health_problem(dev, newest, now, stale_after)
+            if problem and dev_id not in ignored:
+                problems.append(f"{name}: {problem}")
         except Exception as exc:  # keep going so one bad tent doesn't block the rest
             failures += 1
+            problems.append(f"{name}: collection failed ({exc})")
             log.error("%s: %s", name, exc)
 
     log.info("done: %d readings, %d tents failed", total, failures)
-    return 1 if failures and failures == len(devices) else 0
+    for p in problems:
+        # ::error:: lines show up in the GitHub Actions run summary and email.
+        print(f"::error::{p}")
+    return 1 if problems else 0
+
+
+def health_problem(dev: dict, newest_ts: int, now: int, stale_after_s: int) -> str | None:
+    """Why a tent needs attention, or None. newest_ts is its newest stored reading."""
+    if not dev.get("online"):
+        return "controller is offline"
+    if not newest_ts:
+        return "no readings stored yet"
+    age = now - newest_ts
+    if age > stale_after_s:
+        return f"no new reading for {age // 60} minutes"
+    return None
 
 
 def main() -> None:
