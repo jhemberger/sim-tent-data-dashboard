@@ -120,3 +120,11 @@ def test_port_count_capped_and_latest_from_readings():
     rows = [{"dev_id": "1", "ts": "2026-12-27T03:20:00+00:00", "temp_c": 24.0, "rh": 17.0, "vpd_kpa": 2.4},
             {"dev_id": "1", "ts": "2026-12-27T03:21:00+00:00", "temp_c": None, "rh": None, "vpd_kpa": None}]
     assert c.latest_from(rows)["latest_ts"] == "2026-12-27T03:20:00+00:00"
+
+
+def test_health_problem():
+    now = 10_000_000
+    assert c.health_problem({"online": 1}, now - 60, now, 5400) is None
+    assert c.health_problem({"online": 0}, now - 60, now, 5400) == "controller is offline"
+    assert c.health_problem({"online": 1}, 0, now, 5400) == "no readings stored yet"
+    assert c.health_problem({"online": 1}, now - 7200, now, 5400) == "no new reading for 120 minutes"

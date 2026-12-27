@@ -39,6 +39,22 @@ documented by community projects, and could break if AC Infinity changes them.
    legacy `anon` key) in `docs/config.js`. That key can only read. Under *Settings > Pages*, set *Source* to *GitHub Actions*. Each push to
    `main` that changes `docs/` deploys the page.
 
+## Keeping the record safe
+
+- **Alerts.** A collector run fails when a controller is offline, when a tent has had no new
+  reading for 90 minutes, or when collection errors. GitHub emails you about failed runs if
+  *Settings > Notifications > Actions* (your account settings) is set to notify on failed
+  workflows. The run summary names each tent and the problem. To silence a tent that's
+  unplugged on purpose, add its `dev_id` to a repository variable `IGNORE_DEV_IDS`
+  (comma-separated) under *Settings > Secrets and variables > Actions > Variables*.
+- **Weekly backup.** Every Monday, *Weekly backup and keepalive* exports every table to CSV,
+  including every reading with its raw sensor payload, and attaches the files to a GitHub
+  release named `backup-YYYY-MM-DD`. The newest 12 are kept. Run it any time from *Actions*.
+- **Keepalive.** GitHub turns off scheduled workflows in a public repo after 60 days without
+  commits. The weekly job re-enables the collector and itself to prevent that.
+- **Analysis exports.** The dashboard's *Download CSV* gives every logged minute (not chart
+  averages) for the selected tents, or the selected run's tents, over the time shown.
+
 ## Recording a heat wave run
 
 In the Supabase table editor:

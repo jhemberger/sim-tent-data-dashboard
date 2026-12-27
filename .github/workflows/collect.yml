@@ -35,4 +35,6 @@ jobs:
           SUPABASE_URL: ${{ secrets.SUPABASE_URL }}
           SUPABASE_SERVICE_KEY: ${{ secrets.SUPABASE_SERVICE_KEY }}
           BACKFILL_HOURS: ${{ inputs.backfill_hours || '48' }}
+          STALE_MINUTES: "90"
+          IGNORE_DEV_IDS: ${{ vars.IGNORE_DEV_IDS }}
         run: python collector/collector.py

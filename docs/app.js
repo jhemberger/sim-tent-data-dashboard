@@ -50,6 +50,19 @@
         if (!r.ok) throw new Error(`readings: ${r.status} ${await r.text()}`);
         return (await r.json()).map((p) => ({ t: Date.parse(p.ts), temp_c: p.temp_c, rh: p.rh, vpd_kpa: p.vpd_kpa }));
       },
+      // Every stored reading for one tent, paged on the timestamp.
+      async raw(devId, from, to) {
+        const out = [];
+        let after = new Date(from - 1).toISOString();
+        const end = new Date(to).toISOString();
+        for (;;) {
+          const page = await get(`/readings?select=ts,temp_c,rh,vpd_kpa&dev_id=eq.${encodeURIComponent(devId)}` +
+            `&ts=gt.${encodeURIComponent(after)}&ts=lt.${encodeURIComponent(end)}&order=ts.asc&limit=1000`);
+          out.push(...page.map((p) => ({ t: Date.parse(p.ts), temp_c: p.temp_c, rh: p.rh, vpd_kpa: p.vpd_kpa })));
+          if (page.length < 1000) return out;
+          after = page[page.length - 1].ts;
+        }
+      },
     };
   }
 
@@ -91,6 +104,7 @@
         }
         return out;
       },
+      raw(devId, from, to) { return this.series(devId, from, to, 60); },
     };
   }
 
@@ -368,6 +382,42 @@
     wrap.innerHTML = `<table><thead>${head}</thead><tbody>${rows.join("")}</tbody></table>`;
   }
 
+  // ------------------------------------------------------------- CSV export
+  // Raw minute readings (not the chart averages) for the selected tents, or
+  // the run's tents, or every tent, over the time window on screen.
+  async function downloadCsv() {
+    const btn = $("csv");
+    const run = currentRun();
+    let ids = state.selected.length ? [...state.selected]
+            : run ? run.run_tents.map((r) => r.dev_id) : state.tents.map((t) => t.dev_id);
+    if (run) ids = [...new Set([...ids, ...run.run_tents.map((r) => r.dev_id)])];
+    const roles = new Map((run ? run.run_tents : []).map((r) => [r.dev_id, r.role]));
+    const { from, to } = window_();
+    const q = (v) => (v == null ? "" : /[",\n]/.test(String(v)) ? `"${String(v).replace(/"/g, '""')}"` : String(v));
+    const lines = [["tent", "dev_id", run ? "role" : null, "timestamp_utc", "temp_c", "rh_pct", "vpd_kpa"].filter(Boolean).join(",")];
+    btn.disabled = true;
+    try {
+      for (let k = 0; k < ids.length; k++) {
+        btn.textContent = `Preparing ${k + 1} of ${ids.length}…`;
+        const t = tentById(ids[k]);
+        for (const p of await api.raw(ids[k], from, to)) {
+          lines.push([q(t ? tentName(t) : ids[k]), q(ids[k]), run ? q(roles.get(ids[k]) || "") : null,
+                      new Date(p.t).toISOString(), q(p.temp_c), q(p.rh), q(p.vpd_kpa)].filter((x) => x !== null).join(","));
+        }
+      }
+      const stamp = (ms) => new Date(ms).toISOString().slice(0, 16).replace(/[:T]/g, "");
+      const name = `${run ? run.name.replace(/[^\w-]+/g, "_") : "tents"}_${stamp(from)}_${stamp(to)}.csv`;
+      const url = URL.createObjectURL(new Blob([lines.join("\n") + "\n"], { type: "text/csv" }));
+      const a = Object.assign(document.createElement("a"), { href: url, download: name });
+      document.body.appendChild(a); a.click(); a.remove();
+      setTimeout(() => URL.revokeObjectURL(url), 10000);
+    } catch (e) {
+      showError(`Download failed: ${e.message}`);
+    } finally {
+      btn.disabled = false; btn.textContent = "Download CSV";
+    }
+  }
+
   // ------------------------------------------------------------- wiring
   let errTimer;
   function showError(msg, ms) {
@@ -406,6 +456,7 @@
       $("table-toggle").textContent = state.showTable ? "Hide table" : "Show table";
       if (state.showTable) renderTable();
     });
+    $("csv").addEventListener("click", downloadCsv);
     window.matchMedia("(prefers-color-scheme: dark)").addEventListener("change", () => location.reload());
   }
 
