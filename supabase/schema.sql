@@ -21,6 +21,9 @@ create table if not exists public.tents (
   latest_temp_c  real,
   latest_rh      real,
   latest_vpd_kpa real,
+  ports          jsonb,                     -- devices on each port, as last reported
+  device_info    jsonb,                     -- rest of the controller's status block
+  ports_at       timestamptz,
   updated_at     timestamptz not null default now()
 );
 
@@ -37,6 +40,11 @@ create table if not exists public.readings (
   sensors     jsonb,                        -- extra sensor payload, if any
   primary key (dev_id, ts)
 );
+-- Columns added after the first release (no-ops on a fresh install).
+alter table public.tents add column if not exists ports       jsonb;
+alter table public.tents add column if not exists device_info jsonb;
+alter table public.tents add column if not exists ports_at    timestamptz;
+
 create index if not exists readings_ts_idx on public.readings (ts);
 
 -- ---------------------------------------------------------------------------

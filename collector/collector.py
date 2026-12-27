@@ -146,10 +146,28 @@ def device_to_tent(dev: dict, now_iso: str) -> dict:
     }
     if online:
         tent["last_seen_at"] = now_iso
+        tent["ports"] = sanitize(info.get("ports") or [])
+        tent["device_info"] = sanitize({k: v for k, v in info.items() if k != "sensors"})
+        tent["ports_at"] = now_iso
         temp, rh, vpd = climate(info)
         if temp is not None or rh is not None:
             tent.update(latest_ts=now_iso, latest_temp_c=temp, latest_rh=rh, latest_vpd_kpa=vpd)
     return tent
+
+
+PRIVATE_KEY_PARTS = ("email", "appid", "token", "password", "ssid", "wifi")
+PRIVATE_KEYS = {"mac", "macaddr", "macaddress", "ip", "ipaddr", "ipaddress", "userid"}
+
+
+def sanitize(value: Any) -> Any:
+    """Copy of an API payload without account or network details, safe to publish."""
+    if isinstance(value, dict):
+        return {k: sanitize(v) for k, v in value.items()
+                if k.lower() not in PRIVATE_KEYS
+                and not any(p in k.lower() for p in PRIVATE_KEY_PARTS)}
+    if isinstance(value, list):
+        return [sanitize(v) for v in value]
+    return value
 
 
 def port_count_of(dev: dict) -> int:
@@ -232,6 +250,9 @@ def auth_headers(key: str) -> dict:
     return headers
 
 
+OPTIONAL_TENT_COLUMNS = ("ports", "device_info", "ports_at")
+
+
 class Supabase:
     def __init__(self, url: str, key: str, session: requests.Session | None = None):
         self.base = url.rstrip("/").removesuffix("/rest/v1") + "/rest/v1"  # accepts either form
@@ -247,6 +268,18 @@ class Supabase:
                 headers={"Content-Type": "application/json",
                          "Prefer": "resolution=merge-duplicates,return=minimal"},
                 timeout=60)
+            if resp.status_code >= 300 and table == "tents" and "PGRST204" in resp.text:
+                # The port columns haven't been added yet (supabase/fixes/002):
+                # store everything else rather than stop collecting.
+                log.warning("tents: port columns missing; run supabase/fixes/002_tent_ports.sql")
+                trimmed = [{k: v for k, v in r.items() if k not in OPTIONAL_TENT_COLUMNS}
+                           for r in chunk]
+                resp = self.http.post(
+                    f"{self.base}/{table}", params={"on_conflict": on_conflict},
+                    data=json.dumps(trimmed),
+                    headers={"Content-Type": "application/json",
+                             "Prefer": "resolution=merge-duplicates,return=minimal"},
+                    timeout=60)
             if resp.status_code >= 300:
                 raise ApiError(f"upsert {table}: {resp.status_code} {resp.text[:300]}")
 

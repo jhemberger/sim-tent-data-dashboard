@@ -128,3 +128,16 @@ def test_health_problem():
     assert c.health_problem({"online": 0}, now - 60, now, 5400) == "controller is offline"
     assert c.health_problem({"online": 1}, 0, now, 5400) == "no readings stored yet"
     assert c.health_problem({"online": 1}, now - 7200, now, 5400) == "no new reading for 120 minutes"
+
+
+def test_sanitize_drops_account_and_network_fields():
+    raw = {"ports": [{"port": 1, "portName": "Light", "appEmail": "x@y"}],
+           "appEmail": "x@y", "wifiName": "lab", "macAddr": "aa", "ipAddr": "1.2.3.4", "speak": 5, "description": "d"}
+    assert c.sanitize(raw) == {"ports": [{"port": 1, "portName": "Light"}], "speak": 5, "description": "d"}
+
+
+def test_online_tent_carries_ports():
+    t = c.device_to_tent({"devId": 1, "online": 1, "deviceInfo": {
+        "ports": [{"port": 1, "portName": "Heater", "speak": 7}], "sensors": [{"sensorType": 1}]}}, "now")
+    assert t["ports"] == [{"port": 1, "portName": "Heater", "speak": 7}]
+    assert "sensors" not in t["device_info"] and t["ports_at"] == "now"

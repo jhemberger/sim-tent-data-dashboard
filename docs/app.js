@@ -89,6 +89,16 @@
       const svp = 0.6108 * Math.exp((17.27 * temp) / (temp + 237.3));
       return { t, temp_c: +temp.toFixed(2), rh: +rh.toFixed(1), vpd_kpa: +(svp * (1 - rh / 100)).toFixed(2) };
     }
+    tents.forEach((t, i) => {
+      t.ports_at = new Date(now).toISOString();
+      t.ports = [
+        { port: 1, portName: "Grow light", online: 1, speak: 8, loadState: 1, curMode: 7 },
+        { port: 2, portName: "Heater", online: 1, speak: i < 6 ? 10 : 0, loadState: i < 6 ? 1 : 0, curMode: 3 },
+        { port: 3, portName: "Exhaust fan", online: 1, speak: 3 + (i % 3), loadState: 1, curMode: 3 },
+        { port: 4, portName: "Humidifier", online: 1, speak: 0, loadState: 0, curMode: 1 },
+        { port: 5, portName: "", online: 0 },
+      ];
+    });
     tents.forEach((t, i) => { const p = point(i, now); Object.assign(t, { latest_temp_c: p.temp_c, latest_rh: p.rh, latest_vpd_kpa: p.vpd_kpa }); });
     return {
       tents: async () => tents,
@@ -158,6 +168,37 @@
     return { key: "good", label: "Online" };
   }
 
+  // ------------------------------------------------------------- peripherals
+  // Mode codes as the AC Infinity app numbers them (curMode / atType / modeType).
+  const MODES = { 1: "Off", 2: "On", 3: "Auto", 4: "Timer", 5: "Timer", 6: "Cycle", 7: "Schedule", 8: "VPD" };
+  const num = (...vals) => { for (const v of vals) if (v !== undefined && v !== null && v !== "") return Number(v); return null; };
+
+  function portsOf(t) {
+    return (Array.isArray(t.ports) ? t.ports : [])
+      .filter((p) => p && (Number(p.online) === 1 || p.portName))
+      .map((p) => {
+        const level = num(p.speak, p.speed, p.curSpeed);
+        const on = Number(p.loadState) === 1 || (level != null && level > 0);
+        const mode = MODES[num(p.curMode, p.atType, p.modeType, p.mode)] || null;
+        return { port: p.port, name: p.portName || `Port ${p.port}`, connected: Number(p.online) !== 0,
+                 on, level, mode };
+      })
+      .sort((a, b) => (a.port || 0) - (b.port || 0));
+  }
+
+  function portsHtml(t) {
+    const ports = portsOf(t);
+    if (!ports.length) return "";
+    const rows = ports.map((p) => {
+      const state = !p.connected ? "Not connected" : p.on ? (p.level != null ? `${p.level}/10` : "On") : "Off";
+      const mode = p.connected && p.mode && p.mode !== "Off" && p.mode !== "On" ? `<em>${p.mode}</em>` : "";
+      return `<li class="${!p.connected ? "nc" : p.on ? "on" : "off"}" title="${escapeHtml(p.name)}: ${state}${p.mode ? ", " + p.mode : ""}">
+        <span class="pdot"></span><span class="pname">${escapeHtml(p.name)}</span>
+        <span class="pstate">${state}</span><span class="pmode">${mode}</span></li>`;
+    }).join("");
+    return `<ul class="ports" aria-label="Devices">${rows}</ul>`;
+  }
+
   // ------------------------------------------------------------- tiles
   function sparkPath(points, w = 160, h = 28) {
     const ys = points.map((p) => p.temp_c).filter((v) => v != null);
@@ -195,6 +236,7 @@
         <div class="big">${fmt(toUnit(t.latest_temp_c))}°${state.unit}</div>
         <div class="row"><span>${fmt(t.latest_rh, 0)}% RH</span><span>${fmt(t.latest_vpd_kpa, 2)} kPa</span></div>
         <svg viewBox="0 0 160 28" preserveAspectRatio="none" aria-hidden="true"><path d="${sparkPath(sparks[t.dev_id] || [])}"/></svg>
+        ${portsHtml(t)}
         <div class="status"><span class="dot" style="background:var(--${s.key})"></span>${s.label}</div>`;
       el.addEventListener("click", () => toggleTent(t.dev_id));
       host.appendChild(el);
@@ -267,6 +309,8 @@
   }
 
   function initCharts() {
+    Chart.defaults.font.family = '"Reddit Mono", ui-monospace, SFMono-Regular, Menlo, monospace';
+    Chart.defaults.font.size = 11;
     charts.temp = makeChart("chart-temp", 1, () => `°${state.unit}`);
     charts.rh = makeChart("chart-rh", 0, () => "%");
     charts.vpd = makeChart("chart-vpd", 2, () => " kPa");
